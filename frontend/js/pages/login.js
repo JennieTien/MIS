@@ -14,7 +14,7 @@ export async function render(view) {
       <div class="hero"><h1>NCCU Dorm Market</h1></div>
       <div class="card stack" style="margin-top:18px">
         <h2>${registering ? "\u5efa\u7acb\u5e33\u865f" : "\u5bc6\u78bc\u767b\u5165"}</h2>
-        <p class="muted small">\u50c5\u9650 @g.nccu.edu.tw \u4fe1\u7bb1\u8a3b\u518a\u3002\u672c\u7ad9\u4e0d\u5bc4\u9a57\u8b49\u4fe1\uff0c\u7121\u6cd5\u78ba\u8a8d\u4f60\u64c1\u6709\u6b64\u4fe1\u7bb1\uff0c\u8acb\u52ff\u4f7f\u7528\u4ed6\u4eba\u4fe1\u7bb1\u3002</p>
+        <p class="muted small">\u50c5\u9650 @g.nccu.edu.tw \u4fe1\u7bb1\u8a3b\u518a\u3002</p>
         <form id="credentials" class="stack">
           <div class="field"><label for="email">\u653f\u5927\u4fe1\u7bb1</label>
             <input id="email" class="input" type="email" inputmode="email" autocomplete="email" placeholder="name@g.nccu.edu.tw" value="${esc(email)}" required></div>
