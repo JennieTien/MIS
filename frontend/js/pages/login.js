@@ -8,7 +8,7 @@ export async function render(view) {
   let email = "";
   const step1 = () => {
     view.innerHTML = `
-      <div class="hero"><h1>NCCU</h1><div class="sub">宿續 Dorm Exchange</div></div>
+      <div class="hero"><h1>NCCU Dorm Market</h1></div>
       <div class="card stack" style="margin-top:18px">
         <h2>政大信箱登入</h2>
         <p class="muted small">僅限 @g.nccu.edu.tw 信箱。我們會寄送 6 位數驗證碼到您的信箱。</p>

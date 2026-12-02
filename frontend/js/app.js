@@ -3,7 +3,7 @@ import { esc, icon, toast } from "./ui.js";
 
 // 路由表：path pattern → { load: 動態載入頁面, auth: 需登入, roles: 需具備任一角色 }
 const ROUTES = [
-  ["", { load: () => import("./pages/landing.js") }],
+  ["", { load: () => import("./pages/market.js") }],
   ["login", { load: () => import("./pages/login.js") }],
   ["market", { load: () => import("./pages/market.js") }],
   ["item/:id", { load: () => import("./pages/item.js") }],
@@ -44,7 +44,7 @@ function match(path) {
 
 function tabs() {
   const u = session.user;
-  const t = [["", "home", "Home", "首頁"], ["market", "shop", "Shop", "市集"]];
+  const t = [["market", "shop", "Marketplace", "\u5546\u54c1\u5e02\u96c6"]];
   const own = u?.roles || [];
   if (own.includes("staff") || own.includes("admin")) {
     // 工作人員／管理員：手機底部只放後台入口（買賣功能仍可從「我的」進入）
@@ -59,14 +59,14 @@ function tabs() {
 }
 
 function renderNav(path) {
-  const root = path.split("/")[0];
+  const root = path.split("/")[0] || "market";
   const alias = { item: "market", reserve: "buyer", pickup: "buyer", storage: "seller", seller: "me", notifications: "me", login: "login" };
   const active = alias[root] ?? root;
   const tb = tabs();
   document.getElementById("tabbar").innerHTML = tb.map(([p, ic, en, zh]) =>
     `<a href="#/${p}" class="${active === p ? "active" : ""}" aria-label="${zh}">${icon(ic)}<span>${en}</span></a>`).join("");
   const u = session.user;
-  const top = [["", "首頁"], ["market", "Marketplace"]];
+  const top = [["market", "Marketplace"]];
   if (!u || hasRole("seller")) top.push(["sell", "我要上架"], ["seller", "我的上架"]);
   if (!u || hasRole("buyer")) top.push(["buyer", "我的預訂"]);
   if (u && hasRole("staff")) top.push(["staff", "Staff"]);

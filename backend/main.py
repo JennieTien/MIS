@@ -14,7 +14,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="NCCU Dorm Exchange", lifespan=lifespan)
+app = FastAPI(title="NCCU Dorm Market", lifespan=lifespan)
 
 for r in (auth_routes.router, public.router, seller.router, buyer.router, staff.router, admin.router):
     app.include_router(r)

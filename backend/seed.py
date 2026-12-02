@@ -19,7 +19,7 @@ DEFAULT_SETTINGS = {
     "listing_deadline": "2027-06-18T23:59:00+08:00",
     "reservation_limit": 3,
     "show_full_location": False,
-    "open_day_name": "NCCU 宿續 Open Day",
+    "open_day_name": "NCCU NCCU Dorm Market Open Day",
     "open_day_location": "自強十舍地下室交誼廳",
     "no_show_rule": "Open Day 結束後仍未取貨的預訂，由管理員取消並重新釋出商品。",
 }
@@ -34,7 +34,7 @@ CATEGORIES = [
 
 DEMO_USERS = [
     ("admin@g.nccu.edu.tw", "系統管理員", "admin"),
-    ("staff@g.nccu.edu.tw", "宿續工作人員", "staff"),
+    ("staff@g.nccu.edu.tw", "NCCU Dorm Market工作人員", "staff"),
     ("seller.demo@g.nccu.edu.tw", "示範賣家", "buyer,seller"),
     ("buyer.demo@g.nccu.edu.tw", "示範買家", "buyer,seller"),
 ]

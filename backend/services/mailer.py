@@ -15,7 +15,7 @@ def send_login_code(email: str, code: str) -> str:
         log.warning("Dev mode: login code for %s is %s", email, code)
         return "dev-log"
     msg = EmailMessage()
-    msg["Subject"] = "NCCU 宿續 Dorm Exchange 登入驗證碼"
+    msg["Subject"] = "NCCU NCCU Dorm Market 登入驗證碼"
     msg["From"] = os.environ.get("SMTP_FROM", "no-reply@dorm-exchange.local")
     msg["To"] = email
     msg.set_content(f"您的登入驗證碼是 {code}，10 分鐘內有效。若非本人操作請忽略此信。")

@@ -31,7 +31,7 @@ export async function render(view, { id }) {
       ${r.qr?.image ? `<div class="qr-box"><img src="${r.qr.image}" alt="取貨 QR Code"><code>${esc(r.qr.code)}</code>
         <p class="small" style="margin:8px 0 0">Open Day 當天出示給工作人員掃描</p></div>` : `<p class="muted">QR Code 無法使用，請聯絡工作人員。</p>`}
       <button class="btn danger block" id="cancel" style="margin-top:18px">取消預訂</button>` : ""}
-    ${r.status === "completed" ? `<div class="center" style="margin-top:20px"><div class="success-mark">${icon("check")}</div><p>訂單已完成，感謝使用宿續！</p></div>` : ""}
+    ${r.status === "completed" ? `<div class="center" style="margin-top:20px"><div class="success-mark">${icon("check")}</div><p>訂單已完成，感謝使用NCCU Dorm Market！</p></div>` : ""}
     ${["cancelled", "no_show"].includes(r.status) ? `<p class="notice" style="margin-top:16px">此預訂已結束${r.cancel_reason ? `：${esc(r.cancel_reason)}` : ""}</p>` : ""}`;
 
   view.querySelectorAll("[data-slot]").forEach((b) => b.addEventListener("click", () => run(b, async () => {
