@@ -1,0 +1,103 @@
+"""預訂與取貨流程。所有規則都在後端驗證，前端按鈕只是介面。
+
+- 每人同時有效預訂（active / handed_over）上限由 SystemSetting.reservation_limit 控制（預設 3）。
+- 鎖定商品使用條件式 UPDATE（WHERE status='available'），並搭配資料庫部分唯一索引，
+  確保同一件商品只會有一筆有效預訂；整個交易以 BEGIN IMMEDIATE 序列化。
+"""
+from fastapi import HTTPException
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from .. import state_machine as sm
+from ..models import Item, ItemStatus as S, MockPayment, Notification, Reservation, ResStatus, User, utcnow
+from ..settings_store import reservation_limit
+from . import qr
+
+
+def open_count(db: Session, buyer_id: int) -> int:
+    return db.scalar(select(func.count()).select_from(Reservation)
+                     .where(Reservation.buyer_id == buyer_id, Reservation.status.in_(ResStatus.OPEN))) or 0
+
+
+def reserve(db: Session, item_id: int, buyer: User, actor: User, actor_role: str = "buyer", channel: str = "online") -> Reservation:
+    item = db.get(Item, item_id)
+    if not item or item.status not in S.PUBLIC:
+        raise HTTPException(404, "找不到商品")
+    if item.seller_id == buyer.id:
+        raise HTTPException(400, "不能預訂自己上架的商品")
+    if actor_role not in sm.TRANSITIONS[(S.AVAILABLE, S.RESERVED)]:
+        raise HTTPException(403, "沒有權限預訂")
+
+    limit = reservation_limit(db)
+    if open_count(db, buyer.id) >= limit:
+        raise HTTPException(409, f"每人同時最多預訂 {limit} 件商品，請先完成取貨或取消其他預訂")
+
+    # 原子性鎖定：只有目前仍是 available 的商品才會被更新
+    res = db.execute(update(Item).where(Item.id == item_id, Item.status == S.AVAILABLE)
+                     .values(status=S.RESERVED, updated_at=utcnow()).execution_options(synchronize_session=False))
+    if res.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "此商品已被預訂或目前無法預訂")
+    sm.log(db, actor, "status_change", item.id, S.AVAILABLE, S.RESERVED, f"reserved by user {buyer.id} ({channel})")
+
+    r = Reservation(item_id=item.id, buyer_id=buyer.id, channel=channel)
+    db.add(r)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "此商品已被預訂")
+    qr.issue(db, "pickup", r.id, buyer.id)
+    db.add(Notification(user_id=buyer.id, title="預訂成功",
+                        body=f"已為您保留「{item.title}」，請選擇 Open Day 取貨時段。"))
+    db.add(Notification(user_id=item.seller_id, title="您的商品已被預訂", body=f"「{item.title}」已被同學預訂。"))
+    db.commit()
+    db.refresh(r)
+    db.refresh(item)
+    return r
+
+
+def cancel(db: Session, r: Reservation, actor: User, actor_role: str, reason: str = "", status: str = ResStatus.CANCELLED) -> None:
+    if r.status != ResStatus.ACTIVE:
+        raise HTTPException(409, "此預訂目前無法取消")
+    r.status = status
+    r.cancelled_at = utcnow()
+    r.cancel_reason = reason
+    item = r.item
+    if item.status == S.RESERVED:
+        sm.transition(db, item, S.AVAILABLE, actor, actor_role, f"reservation {r.id} {status}: {reason}")
+    qr.revoke_for(db, "pickup", r.id)
+    db.add(Notification(user_id=r.buyer_id, title="預訂已取消" if status == ResStatus.CANCELLED else "預訂因未取貨已釋出",
+                        body=f"「{item.title}」的預訂已{'取消' if status == ResStatus.CANCELLED else '依規則釋出'}。{reason}"))
+    db.commit()
+
+
+def hand_over(db: Session, r: Reservation, code: str, staff: User) -> None:
+    if r.status != ResStatus.ACTIVE:
+        raise HTTPException(409, "此預訂不在待取貨狀態")
+    qr.consume(db, code, "pickup", r.id, staff)
+    r.status = ResStatus.HANDED_OVER
+    r.handed_over_at = utcnow()
+    r.handed_over_by = staff.id
+    sm.log(db, staff, "handover", r.item_id, detail=f"reservation {r.id}")
+    db.add(Notification(user_id=r.buyer_id, title="商品已交付", body=f"請現場驗收「{r.item.title}」後點擊「確認收貨」。"))
+    db.commit()
+
+
+def confirm_receipt(db: Session, r: Reservation, buyer: User) -> None:
+    if r.buyer_id != buyer.id:
+        raise HTTPException(403, "只能確認自己的訂單")
+    if r.status != ResStatus.HANDED_OVER:
+        raise HTTPException(409, "工作人員交付商品後才能確認收貨")
+    item = r.item
+    target = S.SOLD if item.listing_type == "sell" else S.PICKED_UP
+    sm.transition(db, item, target, buyer, "buyer", f"reservation {r.id} completed")
+    r.status = ResStatus.COMPLETED
+    r.completed_at = utcnow()
+    item.storage_slot_id = None  # 釋出儲位
+    if item.listing_type == "sell" and item.price > 0:
+        db.add(MockPayment(reservation_id=r.id, amount=item.price))
+    db.add(Notification(user_id=item.seller_id, title="商品已完成交付",
+                        body=f"「{item.title}」已由買家取貨。" + ("（款項為模擬紀錄，尚未串接真實金流）" if item.listing_type == "sell" else "")))
+    db.commit()

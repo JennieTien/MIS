@@ -1,0 +1,77 @@
+import hashlib
+import hmac
+import secrets
+from datetime import datetime
+
+from fastapi import Depends, Header, HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .config import ALLOWED_EMAIL_DOMAIN
+from .database import get_db
+from .models import AuthToken, User, utcnow
+
+ROLES = {"buyer", "seller", "staff", "admin"}
+
+
+def hash_secret(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def new_code() -> str:
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def codes_equal(a: str, b: str) -> bool:
+    return hmac.compare_digest(a, b)
+
+
+def normalize_email(email: str) -> str:
+    return (email or "").strip().lower()
+
+
+def is_allowed_email(email: str) -> bool:
+    local, _, domain = email.partition("@")
+    return bool(local) and domain == ALLOWED_EMAIL_DOMAIN
+
+
+def issue_token(db: Session, user: User, ttl) -> str:
+    raw = secrets.token_urlsafe(32)
+    db.add(AuthToken(token_hash=hash_secret(raw), user_id=user.id, expires_at=utcnow() + ttl))
+    return raw
+
+
+def get_current_user_optional(authorization: str | None = Header(default=None), db: Session = Depends(get_db)) -> User | None:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return None
+    raw = authorization.split(" ", 1)[1].strip()
+    tok = db.scalar(select(AuthToken).where(AuthToken.token_hash == hash_secret(raw)))
+    if not tok or tok.expires_at < utcnow() or not tok.user.is_active:
+        return None
+    return tok.user
+
+
+def get_current_user(user: User | None = Depends(get_current_user_optional)) -> User:
+    if not user:
+        raise HTTPException(401, "請先登入")
+    return user
+
+
+def has_role(user: User, role: str) -> bool:
+    roles = user.role_set
+    if "admin" in roles:  # Admin 具備所有權限
+        return True
+    return role in roles
+
+
+def require_role(*roles: str):
+    def dep(user: User = Depends(get_current_user)) -> User:
+        if not any(has_role(user, r) for r in roles):
+            raise HTTPException(403, "權限不足")
+        return user
+    return dep
+
+
+def user_out(u: User) -> dict:
+    return {"id": u.id, "email": u.email, "name": u.name or u.email.split("@")[0],
+            "roles": sorted(u.role_set), "dorm_area": u.dorm_area, "is_active": u.is_active}

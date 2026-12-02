@@ -1,0 +1,248 @@
+import { get, post } from "../api.js";
+import { DIMS_SOURCE, FUNC_STATUS, USAGE, ACCESSORIES, dims, esc, fmtDate, icon, locationText, price, resBadge, run,
+  slotText, statusBadge, thumb, toast } from "../ui.js";
+
+const TABS = [["scan", "掃描 QR Code"], ["dropoff", "入庫預約"], ["pickup", "Open Day 取貨"], ["slots", "儲位"], ["walkin", "現場現貨"]];
+const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+
+export async function render(view) {
+  let tab = "scan";
+  let stopCam = null;
+  const state = { dropDate: today(), pickDate: today() };
+
+  const drawTabs = () => {
+    view.innerHTML = `<h1 class="page-title">Staff Dashboard<span class="en">工作人員・入庫品管與取貨核銷</span></h1>
+      <div class="tabs">${TABS.map(([k, l]) => `<button class="${k === tab ? "on" : ""}" data-tab="${k}">${l}</button>`).join("")}</div>
+      <div id="panel"></div>`;
+    view.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => { tab = b.dataset.tab; stop(); drawTabs(); }));
+    const panel = view.querySelector("#panel");
+    ({ scan: scanTab, dropoff: dropTab, pickup: pickTab, slots: slotTab, walkin: walkTab })[tab](panel);
+  };
+  const stop = () => { if (stopCam) { stopCam(); stopCam = null; } };
+
+  // ---------- 掃描 ----------
+  function scanTab(panel) {
+    panel.innerHTML = `
+      <div class="card stack">
+        <div class="row wrap"><button class="btn" id="cam">${icon("camera").replace("<svg", '<svg style="width:18px"')} 開啟相機掃描</button>
+          <span class="small muted">或手動輸入 QR Code 內容</span></div>
+        <div id="cam-box" class="hidden"><div class="scanner"><video id="vid" playsinline muted></video><div class="frame"></div></div></div>
+        <form id="mf" class="row"><input id="code" class="input grow" placeholder="DX1:dropoff:xxxx 或 DX1:pickup:xxxx" autocomplete="off"><button class="btn" type="submit">查詢</button></form>
+      </div>
+      <div id="result" style="margin-top:14px"></div>`;
+    const $ = (s) => panel.querySelector(s);
+    $("#mf").addEventListener("submit", (e) => { e.preventDefault(); lookup($("#code").value.trim()); });
+    $("#cam").addEventListener("click", async (e) => {
+      stop();
+      try {
+        $("#cam-box").classList.remove("hidden");
+        stopCam = await startScanner($("#vid"), (code) => { stop(); $("#cam-box").classList.add("hidden"); $("#code").value = code; lookup(code); });
+      } catch (err) { $("#cam-box").classList.add("hidden"); toast(err.message || "無法開啟相機", true); }
+    });
+    async function lookup(code) {
+      if (!code) return;
+      const box = $("#result");
+      try {
+        const r = await post("/api/staff/scan", { code });
+        if (r.purpose === "dropoff") dropoffResult(box, r, code);
+        else pickupResult(box, r, code);
+      } catch (e) { box.innerHTML = `<div class="notice warn">${esc(e.message)}</div>`; }
+    }
+  }
+
+  function dropoffResult(box, r, code) {
+    const a = r.appointment, it = r.item;
+    const canCheckIn = a.status === "booked" && r.token_status === "active";
+    box.innerHTML = `
+      <div class="card stack">
+        <div class="row between"><strong>入庫預約 #${a.id}</strong><span class="badge ${a.status === "checked_in" ? "ok" : "info"}">${a.status === "checked_in" ? "已報到" : a.status === "booked" ? "待報到" : "已取消"}</span></div>
+        ${itemInfo(it)}
+        <dl class="kv"><dt>賣家</dt><dd>${esc(r.seller.name)}（${esc(r.seller.email)}）</dd><dt>預約時段</dt><dd>${slotText(a.slot)}</dd>
+          <dt>預計儲位</dt><dd>${it.planned_location ? `${esc(it.planned_location.code)}` : "—"}</dd><dt>QR 狀態</dt><dd>${r.token_status === "active" ? "有效" : r.token_status === "used" ? "已使用" : "已失效"}</dd></dl>
+        ${canCheckIn ? `<button class="btn block lg" id="ci">確認報到・核銷入庫 QR Code</button>` : ""}
+      </div>
+      <div id="insp"></div>`;
+    box.querySelector("#ci")?.addEventListener("click", (e) => run(e.currentTarget, async () => {
+      const res = await post(`/api/staff/dropoffs/${a.id}/check-in`, { code });
+      toast("已報到，請進行品管");
+      dropoffResult(box, { ...r, appointment: res.appointment, item: res.item, token_status: "used" }, code);
+    }));
+    if (a.status === "checked_in" && it.status === "pending_inspection") inspectionForm(box.querySelector("#insp"), it);
+  }
+
+  function itemInfo(it) {
+    const media = it.photos || [];
+    return `<div class="row" style="align-items:flex-start;gap:12px"><div class="lrow" style="padding:0;box-shadow:none;background:none"><div class="pic">${thumb(it)}</div></div>
+      <div class="grow"><div class="ttl" style="font-size:16px">${esc(it.title)}</div><div class="small">${price(it)}・${esc(it.category?.name || "")}${it.category?.is_electric ? "（電器）" : ""}</div>
+        <div class="small muted">賣家申報尺寸：${dims(it.dims)}${it.dims.source ? `（${DIMS_SOURCE[it.dims.source]}）` : ""}</div>
+        <div class="small muted">賣家自評 ${it.seller_condition || "—"}/5・使用 ${USAGE[it.usage_period] || "—"}・配件 ${ACCESSORIES[it.accessories] || "—"}${it.function_status ? `・功能申報：${FUNC_STATUS[it.function_status]}` : ""}</div>
+        ${it.defects_note ? `<div class="small">瑕疵：${esc(it.defects_note)}</div>` : ""}</div></div>
+      ${media.length ? `<div class="thumbs">${media.map((m) => `<a class="t" href="${esc(m.url)}" target="_blank" rel="noopener">${m.kind === "video" ? `<video src="${esc(m.url)}" muted></video><span class="badge kind">影片</span>` : `<img src="${esc(m.url)}" alt="">`}</a>`).join("")}</div>` : ""}
+      <p class="small" style="margin:0">${esc(it.description)}</p>`;
+  }
+
+  async function inspectionForm(box, it) {
+    const zone = it.planned_location?.zone;
+    const slots = (await get(`/api/staff/storage-slots${zone ? `?zone=${encodeURIComponent(zone)}` : ""}`))
+      .filter((s) => !s.item_id && (!s.planned_item_id || s.planned_item_id === it.id));
+    const elec = it.category?.is_electric;
+    const d = it.dims;
+    box.innerHTML = `
+      <div class="card stack" style="margin-top:12px">
+        <div class="card-title">人工品管紀錄</div>
+        <label class="row small"><input type="checkbox" id="pm" checked> 實物與賣家照片相符</label>
+        <div><div class="label">實際尺寸（cm）</div><div class="dims-grid">
+          ${["length", "width", "height"].map((k) => `<div class="input-suffix"><input class="input" id="i-${k}" type="number" step="0.5" min="1" value="${d[k] ?? ""}" placeholder="${{ length: "長", width: "寬", height: "高" }[k]}"><span>cm</span></div>`).join("")}</div></div>
+        ${elec ? `<div class="field"><div class="label">電器功能測試（實際通電測試）</div>
+          <div class="choice-group" id="ft">${[["passed", "測試通過"], ["failed", "測試未通過"], ["not_tested", "Not Tested 未測試"]].map(([k, l]) => `<button type="button" class="choice" data-v="${k}">${l}</button>`).join("")}</div>
+          <input class="input" id="tn" placeholder="測試紀錄（例如：三段風速正常、無異音）" style="margin-top:8px"></div>` : ""}
+        <div class="field"><div class="label">外觀品管等級</div><div class="choice-group" id="gr">
+          ${[["A", "A 近全新"], ["B", "B 良好"], ["C", "C 痕跡明顯"]].map(([k, l]) => `<button type="button" class="choice" data-v="${k}">${l}</button>`).join("")}</div></div>
+        <div class="field"><label for="sl">倉庫儲位</label><select id="sl" class="select"><option value="">選擇儲位</option>
+          ${slots.map((s) => `<option value="${s.id}" ${s.planned_item_id === it.id ? "selected" : ""}>${esc(s.code)}・${esc(s.area)}${s.planned_item_id === it.id ? "（預計）" : ""}</option>`).join("")}</select></div>
+        <div class="field"><label for="nt">備註</label><input id="nt" class="input" placeholder="品管備註"></div>
+        <div class="field"><div class="label">未通過時建議</div><select id="sg" class="select"><option value="">—</option><option value="donate">改為捐贈</option><option value="recycle">環保回收</option><option value="return">請賣家取回</option></select></div>
+        <div class="row"><button class="btn ok grow" id="pass">品管通過・入庫上架</button><button class="btn danger" id="fail">未通過</button></div>
+      </div>`;
+    const pick = (id) => { let v = null; box.querySelectorAll(`#${id} [data-v]`).forEach((b) => b.addEventListener("click", () => { v = b.dataset.v; box.querySelectorAll(`#${id} [data-v]`).forEach((x) => x.classList.toggle("on", x === b)); })); return () => v; };
+    const ft = elec ? pick("ft") : () => "not_applicable";
+    const gr = pick("gr");
+    const $ = (s) => box.querySelector(s);
+    const submit = (result) => async () => {
+      const f = ft();
+      if (elec && !f) throw new Error("請記錄功能測試結果（未測試請選 Not Tested）");
+      const body = { length_cm: +$("#i-length").value || null, width_cm: +$("#i-width").value || null, height_cm: +$("#i-height").value || null,
+        photos_match: $("#pm").checked, function_test: f, test_notes: $("#tn")?.value || "", grade: gr(), result,
+        notes: $("#nt").value, suggestion: $("#sg").value || null, storage_slot_id: +$("#sl").value || null };
+      const r = await post(`/api/staff/items/${it.id}/inspection`, body);
+      box.innerHTML = `<div class="notice" style="margin-top:12px">${result === "pass" ? `✅ 已入庫上架：儲位 <strong>${esc(r.item.location?.code)}</strong>` : "已標記品管未通過，賣家將收到通知。"}</div>`;
+      toast(result === "pass" ? "入庫完成，商品已上架" : "已記錄品管未通過");
+    };
+    $("#pass").addEventListener("click", (e) => run(e.currentTarget, submit("pass")));
+    $("#fail").addEventListener("click", (e) => run(e.currentTarget, submit("fail")));
+  }
+
+  function pickupResult(box, r, code) {
+    const res = r.reservation, it = res.item;
+    const canHand = res.status === "active" && r.token_status === "active";
+    box.innerHTML = `
+      <div class="card stack">
+        <div class="row between"><strong>取貨訂單 #${res.id}</strong>${resBadge(res.status)}</div>
+        <dl class="kv" style="font-size:14px"><dt>買家</dt><dd>${esc(res.buyer.name)}（${esc(res.buyer.email)}）</dd>
+          <dt>取貨時段</dt><dd>${slotText(res.pickup_slot)}</dd><dt>儲位</dt><dd><strong style="font-size:18px">${esc(it.location?.code || "—")}</strong> ${esc(it.location?.area || "")}</dd></dl>
+        <div class="lrow" style="box-shadow:none;border:1px solid var(--line)"><div class="pic">${thumb(it)}</div><div class="grow"><div class="ttl">${esc(it.title)}</div><div class="sub">${price(it)}・${dims(it.dims)}</div></div></div>
+        ${canHand ? `<button class="btn block lg" id="ho">確認交付商品・核銷取貨 QR Code</button>` : ""}
+        ${res.status === "handed_over" ? `<div class="notice">已交付，等待買家現場驗收並於手機點擊「確認收貨」。</div>` : ""}
+        ${r.other_pending.length ? `<div><div class="label">此買家其他待取貨商品</div>${r.other_pending.map((o) => `<div class="small">• #${o.id} ${esc(o.item.title)}・儲位 ${esc(o.item.location?.code || "—")}（需掃描各自的 QR Code）</div>`).join("")}</div>` : ""}
+      </div>`;
+    box.querySelector("#ho")?.addEventListener("click", (e) => run(e.currentTarget, async () => {
+      const updated = await post(`/api/staff/pickups/${res.id}/handover`, { code });
+      toast("已交付，請買家確認收貨");
+      pickupResult(box, { ...r, reservation: updated, token_status: "used" }, code);
+    }));
+  }
+
+  // ---------- 入庫預約清單 ----------
+  async function dropTab(panel) {
+    panel.innerHTML = `<div class="row" style="margin-bottom:12px"><input type="date" class="input" id="dd" value="${state.dropDate}" style="max-width:200px"></div><div id="dl"></div>`;
+    panel.querySelector("#dd").addEventListener("change", (e) => { state.dropDate = e.target.value; dropTab(panel); });
+    const rows = await get(`/api/staff/dropoffs?date=${state.dropDate}`);
+    const dl = panel.querySelector("#dl");
+    dl.innerHTML = rows.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>時段</th><th>商品</th><th>賣家</th><th>宿舍</th><th>報到</th><th>商品狀態</th><th></th></tr></thead><tbody>
+      ${rows.map((a) => `<tr><td>${esc(a.slot.start)}–${esc(a.slot.end)}</td><td>${esc(a.item.title)}</td><td>${esc(a.seller.name)}</td><td>${esc(a.slot.dorm_area)}</td>
+        <td>${a.status === "checked_in" ? '<span class="badge ok">已報到</span>' : '<span class="badge">待報到</span>'}</td><td>${statusBadge(a.item.status)}</td>
+        <td>${a.status === "checked_in" && a.item.status === "pending_inspection" ? `<button class="btn sm" data-insp="${a.item.id}">品管</button>` : ""}</td></tr>`).join("")}</tbody></table></div>
+      <div id="insp-area"></div>` : `<div class="empty">${icon("box")}<p>${fmtDate(state.dropDate)} 沒有入庫預約</p></div>`;
+    dl.querySelectorAll("[data-insp]").forEach((b) => b.addEventListener("click", () => {
+      const a = rows.find((x) => String(x.item.id) === b.dataset.insp);
+      const area = dl.querySelector("#insp-area");
+      area.innerHTML = `<div class="card" style="margin-top:14px">${itemInfo(a.item)}</div><div id="f"></div>`;
+      inspectionForm(area.querySelector("#f"), a.item);
+      area.scrollIntoView({ behavior: "smooth" });
+    }));
+  }
+
+  // ---------- Open Day 取貨清單 ----------
+  async function pickTab(panel) {
+    panel.innerHTML = `<div class="row" style="margin-bottom:12px"><input type="date" class="input" id="pd" value="${state.pickDate}" style="max-width:200px">
+      <span class="small muted">交付商品請使用「掃描 QR Code」核銷</span></div><div id="pl"></div>`;
+    panel.querySelector("#pd").addEventListener("change", (e) => { state.pickDate = e.target.value; pickTab(panel); });
+    const rows = await get(`/api/staff/pickups?date=${state.pickDate}`);
+    panel.querySelector("#pl").innerHTML = rows.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>時段</th><th>儲位</th><th>商品</th><th>買家</th><th>狀態</th></tr></thead><tbody>
+      ${rows.map((r) => `<tr><td>${esc(r.pickup_slot.start)}–${esc(r.pickup_slot.end)}</td><td><strong>${esc(r.item.location?.code || "—")}</strong></td><td>${esc(r.item.title)}</td><td>${esc(r.buyer.name)}<div class="tiny muted">${esc(r.buyer.email)}</div></td><td>${resBadge(r.status)}</td></tr>`).join("")}
+      </tbody></table></div>` : `<div class="empty">${icon("ticket")}<p>${fmtDate(state.pickDate)} 沒有取貨預約</p></div>`;
+  }
+
+  // ---------- 儲位 ----------
+  async function slotTab(panel) {
+    const slots = await get("/api/staff/storage-slots");
+    const byArea = {};
+    slots.forEach((s) => (byArea[s.area] ||= []).push(s));
+    panel.innerHTML = Object.entries(byArea).map(([area, list]) => `<div class="card"><div class="row between"><div class="card-title">${esc(area)}</div>
+      <span class="small muted">使用中 ${list.filter((s) => s.item_id).length} / ${list.length}</span></div>
+      <div class="slot-grid" style="grid-template-columns:repeat(auto-fill,minmax(88px,1fr))">${list.map((s) => `<div class="slot" style="cursor:default;${s.item_id ? "background:var(--primary-tint);border-color:var(--primary-soft)" : s.planned_item_id ? "background:var(--warn-tint)" : ""}">
+        <strong style="font-size:13px">${esc(s.code)}</strong><span>${s.item_id ? `<a href="#/item/${s.item_id}">商品 #${s.item_id}</a>` : s.planned_item_id ? `預定 #${s.planned_item_id}` : "空"}</span></div>`).join("")}</div></div>`).join("");
+  }
+
+  // ---------- 現場現貨 ----------
+  async function walkTab(panel) {
+    const items = await get("/api/items?status=available");
+    panel.innerHTML = `
+      <p class="notice small">Open Day 現場未預訂的同學：由工作人員登記，系統使用與線上預訂相同的鎖定機制，避免同一件商品重複交付。同學需先以政大信箱登入平台一次。</p>
+      <div class="card stack" style="margin-top:12px">
+        <div class="field"><label for="wi">現貨商品（剩餘 ${items.length} 件）</label><select id="wi" class="select">${items.map((i) => `<option value="${i.id}">${esc(i.location?.code || "")}・${esc(i.title)}・${price(i)}</option>`).join("")}</select></div>
+        <div class="field"><label for="we">同學政大信箱</label><input id="we" class="input" type="email" placeholder="學號@g.nccu.edu.tw"></div>
+        <button class="btn block" id="wgo" ${items.length ? "" : "disabled"}>登記預訂</button>
+      </div><div id="wres" style="margin-top:12px"></div>`;
+    panel.querySelector("#wgo").addEventListener("click", (e) => run(e.currentTarget, async () => {
+      const r = await post("/api/staff/walkin", { item_id: +panel.querySelector("#wi").value, buyer_email: panel.querySelector("#we").value.trim() });
+      toast("已登記，請核銷交付");
+      pickupResult(panel.querySelector("#wres"), { reservation: r, token_status: "active", other_pending: [] }, r.qr.code);
+    }));
+  }
+
+  drawTabs();
+  return stop;
+}
+
+// 相機掃描：優先使用瀏覽器內建 BarcodeDetector，不支援時載入 jsQR
+async function startScanner(video, onCode) {
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error("此瀏覽器不支援相機，請手動輸入");
+  const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+  video.srcObject = stream;
+  await video.play();
+  let detect;
+  if ("BarcodeDetector" in window) {
+    const bd = new BarcodeDetector({ formats: ["qr_code"] });
+    detect = async () => (await bd.detect(video))[0]?.rawValue;
+  } else {
+    await loadJsQR();
+    const c = document.createElement("canvas");
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    detect = async () => {
+      c.width = video.videoWidth; c.height = video.videoHeight;
+      if (!c.width) return null;
+      ctx.drawImage(video, 0, 0);
+      return window.jsQR(ctx.getImageData(0, 0, c.width, c.height).data, c.width, c.height)?.data;
+    };
+  }
+  let alive = true;
+  const loop = async () => {
+    if (!alive) return;
+    try { const v = await detect(); if (v) { onCode(v); return; } } catch {}
+    setTimeout(loop, 250);
+  };
+  loop();
+  return () => { alive = false; stream.getTracks().forEach((t) => t.stop()); };
+}
+
+function loadJsQR() {
+  if (window.jsQR) return Promise.resolve();
+  return new Promise((res, rej) => {
+    const s = document.createElement("script");
+    s.src = "https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js";
+    s.onload = res;
+    s.onerror = () => rej(new Error("無法載入掃描元件，請手動輸入"));
+    document.head.appendChild(s);
+  });
+}
