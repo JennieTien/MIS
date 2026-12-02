@@ -1,3 +1,4 @@
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException
@@ -13,6 +14,7 @@ from ..models import AuthToken, EmailCode, User, utcnow
 from ..services import mailer
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+log = logging.getLogger("nccu_dorm_market.auth")
 
 
 class CodeRequest(BaseModel):
@@ -42,9 +44,16 @@ def request_code(body: CodeRequest, db: Session = Depends(get_db)):
         raise HTTPException(429, "請稍候 30 秒再重新寄送")
     db.execute(update(EmailCode).where(EmailCode.email == email, EmailCode.used == False).values(used=True))  # noqa: E712
     code = new_code()
-    db.add(EmailCode(email=email, code_hash=hash_secret(code), expires_at=utcnow() + CODE_TTL))
+    email_code = EmailCode(email=email, code_hash=hash_secret(code), expires_at=utcnow() + CODE_TTL)
+    db.add(email_code)
     db.commit()
-    channel = mailer.send_login_code(email, code)
+    try:
+        channel = mailer.send_login_code(email, code, allow_dev_log=DEV_MODE)
+    except mailer.MailDeliveryError as exc:
+        db.delete(email_code)
+        db.commit()
+        log.warning("Verification email could not be delivered")
+        raise HTTPException(503, "Email delivery is unavailable. Check the SMTP settings and try again.") from exc
     resp = {"sent": True, "channel": channel}
     if DEV_MODE and channel == "dev-log":
         resp["dev_code"] = code  # 僅 Dev 模式；前端會標示「Dev 模式驗證碼」
