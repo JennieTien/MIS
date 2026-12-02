@@ -13,8 +13,6 @@ DATABASE_URL = os.environ.get("DX_DATABASE_URL", f"sqlite:///{(DATA_DIR / 'dorm_
 # 允許登入的信箱網域
 ALLOWED_EMAIL_DOMAIN = os.environ.get("DX_EMAIL_DOMAIN", "g.nccu.edu.tw")
 
-# Dev 模式：驗證碼會印在後端 log，並在 API 回應中附上（UI 會明確標示為 Dev 模式）
-DEV_MODE = os.environ.get("DX_DEV_MODE", "1") == "1"
 
 # 預設 Admin 信箱（首次登入時自動給 admin 權限），逗號分隔
 BOOTSTRAP_ADMINS = [e.strip().lower() for e in os.environ.get("DX_ADMIN_EMAILS", "admin@g.nccu.edu.tw").split(",") if e.strip()]
@@ -23,7 +21,6 @@ BOOTSTRAP_ADMINS = [e.strip().lower() for e in os.environ.get("DX_ADMIN_EMAILS",
 AI_PROVIDER = os.environ.get("DX_AI_PROVIDER", "demo").lower()
 
 TOKEN_TTL = timedelta(days=7)
-CODE_TTL = timedelta(minutes=10)
 TAIPEI = timezone(timedelta(hours=8))
 
 MAX_IMAGE_BYTES = 8 * 1024 * 1024

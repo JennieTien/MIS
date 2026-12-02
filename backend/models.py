@@ -43,6 +43,7 @@ class User(Base):
     __tablename__ = "users"
     id: Mapped[int] = mapped_column(primary_key=True)
     email: Mapped[str] = mapped_column(String(200), unique=True, index=True)
+    password_hash: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
     name: Mapped[str] = mapped_column(String(100), default="")
     roles: Mapped[str] = mapped_column(String(100), default="buyer,seller")  # buyer,seller,staff,admin
     dorm_area: Mapped[Optional[str]] = mapped_column(String(10))  # 山上 / 山下
@@ -54,17 +55,6 @@ class User(Base):
         return {r for r in self.roles.split(",") if r}
 
 
-class EmailCode(Base):
-    __tablename__ = "email_codes"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    email: Mapped[str] = mapped_column(String(200), index=True)
-    code_hash: Mapped[str] = mapped_column(String(128))
-    expires_at: Mapped[datetime] = mapped_column(DateTime)
-    attempts: Mapped[int] = mapped_column(Integer, default=0)
-    used: Mapped[bool] = mapped_column(Boolean, default=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
-
-
 class AuthToken(Base):
     __tablename__ = "auth_tokens"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -72,6 +62,14 @@ class AuthToken(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     expires_at: Mapped[datetime] = mapped_column(DateTime)
     user: Mapped[User] = relationship()
+
+
+class LoginFailure(Base):
+    __tablename__ = "login_failures"
+    email: Mapped[str] = mapped_column(String(200), primary_key=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    window_started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    locked_until: Mapped[Optional[datetime]] = mapped_column(DateTime)
 
 
 class SystemSetting(Base):

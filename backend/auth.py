@@ -1,7 +1,6 @@
 import hashlib
 import hmac
 import secrets
-from datetime import datetime
 
 from fastapi import Depends, Header, HTTPException
 from sqlalchemy import select
@@ -12,18 +11,30 @@ from .database import get_db
 from .models import AuthToken, User, utcnow
 
 ROLES = {"buyer", "seller", "staff", "admin"}
+PASSWORD_ITERATIONS = 600_000
 
 
 def hash_secret(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def new_code() -> str:
-    return f"{secrets.randbelow(1_000_000):06d}"
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PASSWORD_ITERATIONS)
+    return f"pbkdf2_sha256${PASSWORD_ITERATIONS}${salt.hex()}${digest.hex()}"
 
 
-def codes_equal(a: str, b: str) -> bool:
-    return hmac.compare_digest(a, b)
+def verify_password(password: str, encoded: str | None) -> bool:
+    if not encoded:
+        return False
+    try:
+        algorithm, iterations, salt_hex, digest_hex = encoded.split("$", 3)
+        if algorithm != "pbkdf2_sha256":
+            return False
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), int(iterations))
+        return hmac.compare_digest(digest.hex(), digest_hex)
+    except (ValueError, TypeError):
+        return False
 
 
 def normalize_email(email: str) -> str:
@@ -31,8 +42,17 @@ def normalize_email(email: str) -> str:
 
 
 def is_allowed_email(email: str) -> bool:
-    local, _, domain = email.partition("@")
-    return bool(local) and domain == ALLOWED_EMAIL_DOMAIN
+    local, separator, domain = email.partition("@")
+    return (
+        bool(separator)
+        and bool(local)
+        and "@" not in local
+        and not any(char.isspace() for char in email)
+        and not local.startswith(".")
+        and not local.endswith(".")
+        and ".." not in local
+        and domain == ALLOWED_EMAIL_DOMAIN.lower()
+    )
 
 
 def issue_token(db: Session, user: User, ttl) -> str:
