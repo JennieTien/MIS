@@ -302,7 +302,8 @@ def book_dropoff(body: AppointmentCreate, user: User = Depends(seller_only), db:
     item = own_item(db, body.item_id, user)
     if item.status != S.PENDING:
         raise HTTPException(409, "請先完成刊登送出，再預約入庫")
-    slot = db.get(DropoffSlot, body.slot_id)
+    # 鎖定時段列（PostgreSQL：FOR UPDATE；SQLite 已由 BEGIN IMMEDIATE 序列化），避免超額預約
+    slot = db.scalar(select(DropoffSlot).where(DropoffSlot.id == body.slot_id).with_for_update())
     if not slot:
         raise HTTPException(404, "時段不存在")
     if slot.date < datetime.now(TAIPEI).date():

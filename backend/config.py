@@ -8,7 +8,8 @@ DATA_DIR = Path(os.environ.get("DX_DATA_DIR", BASE_DIR / "data"))
 UPLOAD_DIR = DATA_DIR / "uploads"
 FRONTEND_DIR = BASE_DIR / "frontend"
 
-DATABASE_URL = os.environ.get("DX_DATABASE_URL", f"sqlite:///{(DATA_DIR / 'dorm_exchange.db').as_posix()}")
+# 資料庫：預設 SQLite；設定 DX_DATABASE_URL（或雲端平台提供的 DATABASE_URL）即可改用 PostgreSQL
+DATABASE_URL = os.environ.get("DX_DATABASE_URL") or os.environ.get("DATABASE_URL") or (f"sqlite:///{(DATA_DIR / 'dorm_exchange.db').as_posix()}")
 
 # 允許登入的信箱網域
 ALLOWED_EMAIL_DOMAIN = os.environ.get("DX_EMAIL_DOMAIN", "g.nccu.edu.tw")

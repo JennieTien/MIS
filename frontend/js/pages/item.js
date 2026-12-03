@@ -41,7 +41,7 @@ export async function render(view, { id }) {
         </table>
         <div class="card flat" style="background:var(--surface)">
           <div class="row">${icon("info").replace("<svg", '<svg style="width:20px;height:20px;flex:none;color:var(--primary)"')}
-            <div class="small">本商品由NCCU Dorm Market倉庫統一保管，不提供面交。預訂後請於 <strong>Open Day</strong> 憑 QR Code 現場驗收取貨。</div></div>
+            <div class="small">本商品由 NCCU Dorm Market 倉庫統一保管，不提供面交。預訂後請於 <strong>Open Day</strong> 憑 QR Code 現場驗收取貨。</div></div>
         </div>
         ${it.inspection && it.inspection.result === "pass" ? `<p class="tiny muted">品管時間：${esc((it.inspection.created_at || "").slice(0, 10))}・工作人員已核對照片${it.inspection.photos_match ? "（相符）" : "（有差異）"}</p>` : ""}
         <div class="actionbar" id="ab"></div>

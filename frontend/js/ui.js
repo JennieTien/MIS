@@ -43,7 +43,8 @@ export function icon(name, cls = "") {
   return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name] || ""}</svg>`;
 }
 
-export const CAT_ICON = { mini_fridge: "fridge", dehumidifier: "drop", fan: "fan", storage: "shelf", other: "box" };
+export const CAT_ICON = { mini_fridge: "fridge", dehumidifier: "drop", fan: "fan", storage: "shelf", storage_box: "box", hanger: "bag", kitchenware: "box", bedding: "box", other: "box" };
+export const SECTION_LABEL = { appliance: "大型家電 Large Appliances", daily: "生活用品 Daily Necessities" };
 
 export function stars(n, max = 5) {
   let s = "";
@@ -71,8 +72,10 @@ export function funcBadge(f) {
   const tone = { passed: "ok", failed: "bad", not_tested: "warn" }[f] || "";
   return `<span class="badge ${tone}">${esc(FUNC_LABEL[f] || f)}</span>`;
 }
-export const GRADE_LABEL = { A: "A 級・近全新", B: "B 級・良好", C: "C 級・使用痕跡明顯" };
-export const gradeBadge = (g) => (g ? `<span class="badge info">外觀 ${esc(g)} 級</span>` : "");
+// 工作人員品管的外觀等級（A/B/C）對應規格的 Like New / Good / Fair；Poor 的商品不會入庫（轉捐贈或回收）
+export const GRADE_EN = { A: "Like New", B: "Good", C: "Fair" };
+export const GRADE_LABEL = { A: "A 級・Like New 近全新", B: "B 級・Good 良好", C: "C 級・Fair 使用痕跡明顯" };
+export const gradeBadge = (g) => (g ? `<span class="badge info">${esc(GRADE_EN[g] || g)}</span>` : "");
 
 export const USAGE = { lt1: "一年內", "1to2": "1–2 年", gt2: "2 年以上" };
 export const ACCESSORIES = { full: "完整", partial: "部分", none: "無" };
@@ -166,8 +169,8 @@ export function thumb(it, cls = "") {
   return it.cover ? `<img class="${cls}" src="${esc(it.cover)}" alt="${esc(it.title)}" loading="lazy">` : `<div class="ph">${icon(ic)}</div>`;
 }
 
-export function productCard(it) {
-  return `<a class="pcard" href="#/item/${it.id}">
+export function productCard(it, { compare = null } = {}) {
+  const card = `<a class="pcard" href="#/item/${it.id}">
     <div class="thumb">${thumb(it)}${it.listing_type === "donate" ? '<span class="badge free corner">FREE</span>' : ""}</div>
     <div class="meta">
       <div class="name">${esc(it.title)}</div>
@@ -175,6 +178,11 @@ export function productCard(it) {
       <div class="dims">${dims(it.dims)}</div>
       <div class="badges">${gradeBadge(it.grade)}${funcBadge(it.function_test)}${it.status !== "available" ? statusBadge(it.status) : ""}</div>
     </div></a>`;
+  if (!compare) return card;
+  // 規格比較：卡片右上角的切換鈕（放在連結外面，避免點擊時跳到商品頁）
+  const on = compare.has(it.id);
+  return `<div class="pcard-wrap">${card}<button type="button" class="cmp-toggle ${on ? "on" : ""}" data-cmp="${it.id}"
+    aria-pressed="${on}" aria-label="${on ? "移出比較" : "加入比較"}：${esc(it.title)}">${on ? icon("check") : "比較"}</button></div>`;
 }
 
 export function slotPicker(slots, selectedId, { disabledFn } = {}) {

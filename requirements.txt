@@ -5,6 +5,8 @@ pydantic>=2.5
 python-multipart>=0.0.9
 qrcode[pil]>=7.4
 pillow>=10.0
+# PostgreSQL 驅動：設定 DX_DATABASE_URL / DATABASE_URL 為 postgresql://… 時使用
+psycopg[binary]>=3.1
 # 選配：設定 DX_AI_PROVIDER=claude 時才會用到
 anthropic
 # 測試

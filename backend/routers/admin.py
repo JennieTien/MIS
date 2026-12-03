@@ -60,6 +60,7 @@ class CategoryBody(BaseModel):
     name: str = Field(min_length=1, max_length=30)
     slug: str = Field(min_length=1, max_length=30, pattern=r"^[a-z0-9_]+$")
     is_electric: bool = False
+    section: str = Field(default="daily", pattern=r"^(appliance|daily)$")
     reference_price: Optional[int] = Field(default=None, ge=0)
     sort: int = 0
     active: bool = True
@@ -67,8 +68,8 @@ class CategoryBody(BaseModel):
 
 @router.get("/categories")
 def list_categories(user: User = Depends(admin_only), db: Session = Depends(get_db)):
-    return [{"id": c.id, "name": c.name, "slug": c.slug, "is_electric": c.is_electric, "reference_price": c.reference_price,
-             "sort": c.sort, "active": c.active} for c in db.scalars(select(Category).order_by(Category.sort))]
+    return [{"id": c.id, "name": c.name, "slug": c.slug, "is_electric": c.is_electric, "section": c.section,
+             "reference_price": c.reference_price, "sort": c.sort, "active": c.active} for c in db.scalars(select(Category).order_by(Category.sort))]
 
 
 @router.post("/categories")

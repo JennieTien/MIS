@@ -86,7 +86,8 @@ class DemoVisionProvider:
 
 
 class _ClaudeVisionOutput(BaseModel):
-    category_guess: Optional[Literal["mini_fridge", "dehumidifier", "fan", "storage", "other"]]
+    category_guess: Optional[Literal["mini_fridge", "dehumidifier", "fan", "storage", "storage_box", "hanger",
+                                    "kitchenware", "bedding", "other"]]
     detected_type: Optional[str]
     defects: List[str]
     condition_suggestion: Optional[int]
@@ -96,7 +97,8 @@ class _ClaudeVisionOutput(BaseModel):
 
 CLAUDE_SYSTEM = """你是政大宿舍二手物平台的外觀品管助理。你會看到賣家上傳的商品照片。
 請只根據照片中「看得到」的內容回答，使用繁體中文：
-- category_guess：從 mini_fridge(小冰箱)、dehumidifier(除濕機)、fan(電風扇)、storage(整理櫃/收納)、other 中選一個；看不出來就填 null。
+- category_guess：從 mini_fridge(小冰箱)、dehumidifier(除濕機)、fan(電風扇)、storage(整理櫃)、storage_box(收納箱)、
+  hanger(衣架)、kitchenware(廚具)、bedding(寢具)、other 中選一個；看不出來就填 null。
 - detected_type：簡短描述商品類型。
 - defects：列出照片中清楚可見的刮痕、髒污、破損、變色、缺件等；看不到就回傳空陣列，不要猜測。
 - condition_suggestion：外觀新舊程度 1-5（5 = 近全新）；照片不足以判斷時填 null。

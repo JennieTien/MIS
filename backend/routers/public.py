@@ -33,12 +33,12 @@ def overview(db: Session = Depends(get_db)):
 @router.get("/categories")
 def categories(db: Session = Depends(get_db)):
     rows = db.scalars(select(Category).where(Category.active == True).order_by(Category.sort)).all()  # noqa: E712
-    return [{"id": c.id, "name": c.name, "slug": c.slug, "is_electric": c.is_electric,
+    return [{"id": c.id, "name": c.name, "slug": c.slug, "is_electric": c.is_electric, "section": c.section,
              "reference_price": c.reference_price} for c in rows]
 
 
 @router.get("/items")
-def list_items(q: Optional[str] = None, category: Optional[str] = None, grade: Optional[str] = None,
+def list_items(q: Optional[str] = None, category: Optional[str] = None, section: Optional[str] = None, grade: Optional[str] = None,
                listing_type: Optional[str] = None, min_price: Optional[int] = None, max_price: Optional[int] = None,
                status: Optional[str] = "available", function_test: Optional[str] = None,
                max_length: Optional[float] = None, max_width: Optional[float] = None, max_height: Optional[float] = None,
@@ -51,6 +51,8 @@ def list_items(q: Optional[str] = None, category: Optional[str] = None, grade: O
         stmt = stmt.where(or_(Item.title.like(like), Item.description.like(like)))
     if category:
         stmt = stmt.where(Category.slug.in_(category.split(",")))
+    if section:
+        stmt = stmt.where(Category.section == section)
     if grade:
         stmt = stmt.where(Item.grade.in_(grade.split(",")))
     if listing_type in ("sell", "donate"):

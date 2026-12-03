@@ -4,7 +4,8 @@
 
 ## 技術架構
 
-- 後端：FastAPI + SQLAlchemy 2 + SQLite（`data/dorm_exchange.db`，啟動時自動建立）
+- 後端：FastAPI + SQLAlchemy 2 + SQLite（`data/dorm_exchange.db`，啟動時自動建立）；設定 `DX_DATABASE_URL` 即可改用 PostgreSQL
+- 架構分析、資料庫設計與各 Phase 進度：[`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md)；PostgreSQL schema：[`docs/schema_postgres.sql`](docs/schema_postgres.sql)
 - 前端：原生 HTML / CSS / ES Modules，不需要建置步驟，由 FastAPI 直接提供
 - QR Code：後端產生隨機 token 並存入資料庫，核銷時以條件式 UPDATE 確保每張只能使用一次
 
@@ -38,6 +39,7 @@ python -m uvicorn backend.main:app --reload --port 8000
 | `DX_AI_PROVIDER` | `demo` | `claude`：用 Claude（`claude-opus-5-5`）做外觀分析與文案潤飾，需要 `ANTHROPIC_API_KEY` |
 | `DX_SEED_DEMO` | `1` | 是否建立示範帳號與示範商品 |
 | `DX_DATA_DIR` | `./data` | 資料庫與上傳檔案的位置 |
+| `DX_DATABASE_URL`（或 `DATABASE_URL`） | SQLite | 例：`postgresql://user:pass@host:5432/dbname`，設定後改用 PostgreSQL |
 
 ## 商品狀態機（`backend/state_machine.py`）
 
@@ -80,7 +82,7 @@ Draft → Pending Inspection → Stored → Available → Reserved → Sold（�
 python -m pytest tests -q
 ```
 
-涵蓋四種角色的權限、完整的上架 → 入庫 → 預訂 → 取貨流程、QR Code 只能核銷一次、每人 3 件上限、取消與未取貨釋出、8 個執行緒同時搶同一件商品（只有 1 筆成功）、品管未通過轉捐贈，以及現場現貨使用同一套鎖定機制。
+SQLite 與 PostgreSQL 都可以跑同一套測試。涵蓋四種角色的權限、完整的上架 → 入庫 → 預訂 → 取貨流程、QR Code 只能核銷一次、每人 3 件上限、取消與未取貨釋出、8 個執行緒同時搶同一件商品（只有 1 筆成功）、品管未通過轉捐贈，現場現貨使用同一套鎖定機制，以及類別分區、尺寸篩選與舊資料庫自動升級。
 
 ## 目錄
 
@@ -94,6 +96,7 @@ backend/
   serializers.py     API 輸出格式（含儲位公開規則）
   seed.py            初始資料
   services/          qr, reservations, ai_vision, ai_copywriter, mailer
+  export_schema.py   產生 docs/schema_postgres.sql
   routers/           auth_routes, public, seller, buyer, staff, admin
 frontend/
   index.html, css/style.css

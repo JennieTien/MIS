@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from typing import Optional
 
-from sqlalchemy import (Boolean, Date, DateTime, Float, ForeignKey, Index, Integer, String, Text, text)
+from sqlalchemy import (Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Index, Integer, String, Text, text)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .database import Base
@@ -87,6 +87,7 @@ class Category(Base):
     name: Mapped[str] = mapped_column(String(50))
     slug: Mapped[str] = mapped_column(String(50), unique=True)
     is_electric: Mapped[bool] = mapped_column(Boolean, default=False)
+    section: Mapped[str] = mapped_column(String(20), default="daily")  # appliance（大型家電）/ daily（生活用品）
     reference_price: Mapped[Optional[int]] = mapped_column(Integer)  # Admin 設定的參考價
     sort: Mapped[int] = mapped_column(Integer, default=0)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -144,9 +145,17 @@ class Item(Base):
     photos: Mapped[list["ItemPhoto"]] = relationship(back_populates="item", order_by="ItemPhoto.id", cascade="all, delete-orphan")
 
     __table_args__ = (
+        CheckConstraint("listing_type IN ('sell','donate')", name="ck_item_listing_type"),
+        CheckConstraint("price >= 0 AND (listing_type = 'sell' OR price = 0)", name="ck_item_price"),
+        CheckConstraint("status IN ('draft','pending_inspection','stored','available','reserved','sold','picked_up',"
+                        "'rejected','donation','cancelled')", name="ck_item_status"),
+        CheckConstraint("(length_cm IS NULL OR length_cm > 0) AND (width_cm IS NULL OR width_cm > 0) "
+                        "AND (height_cm IS NULL OR height_cm > 0)", name="ck_item_dims_positive"),
+        CheckConstraint("seller_condition IS NULL OR seller_condition BETWEEN 1 AND 5", name="ck_item_seller_condition"),
         # 同一儲位只能放一件仍在倉庫中的商品
         Index("uq_item_slot_in_use", "storage_slot_id", unique=True,
-              sqlite_where=text("storage_slot_id IS NOT NULL AND status IN ('stored','available','reserved')")),
+              sqlite_where=text("storage_slot_id IS NOT NULL AND status IN ('stored','available','reserved')"),
+              postgresql_where=text("storage_slot_id IS NOT NULL AND status IN ('stored','available','reserved')")),
     )
 
     @property
@@ -203,6 +212,7 @@ class DropoffSlot(Base):
     start_time: Mapped[str] = mapped_column(String(5))
     end_time: Mapped[str] = mapped_column(String(5))
     capacity: Mapped[int] = mapped_column(Integer, default=30)
+    __table_args__ = (CheckConstraint("capacity > 0", name="ck_dropoff_slots_capacity"),)
     location: Mapped[str] = mapped_column(String(100), default="")
 
 
@@ -220,8 +230,10 @@ class DropoffAppointment(Base):
     item: Mapped[Item] = relationship()
 
     __table_args__ = (
+        CheckConstraint("status IN ('booked','checked_in','cancelled')", name="ck_dropoff_status"),
         Index("uq_dropoff_item_open", "item_id", unique=True,
-              sqlite_where=text("status IN ('booked','checked_in')")),
+              sqlite_where=text("status IN ('booked','checked_in')"),
+              postgresql_where=text("status IN ('booked','checked_in')")),
     )
 
 
@@ -232,6 +244,7 @@ class OpenDaySlot(Base):
     start_time: Mapped[str] = mapped_column(String(5))
     end_time: Mapped[str] = mapped_column(String(5))
     capacity: Mapped[int] = mapped_column(Integer, default=40)
+    __table_args__ = (CheckConstraint("capacity > 0", name="ck_openday_slots_capacity"),)
     location: Mapped[str] = mapped_column(String(100), default="")
 
 
@@ -255,9 +268,12 @@ class Reservation(Base):
     pickup_slot: Mapped[Optional[OpenDaySlot]] = relationship()
 
     __table_args__ = (
+        CheckConstraint("status IN ('active','handed_over','completed','cancelled','no_show')", name="ck_reservation_status"),
+        CheckConstraint("channel IN ('online','walkin')", name="ck_reservation_channel"),
         # 資料庫層級保證：同一件商品只能有一筆有效預訂
         Index("uq_reservation_item_open", "item_id", unique=True,
-              sqlite_where=text("status IN ('active','handed_over')")),
+              sqlite_where=text("status IN ('active','handed_over')"),
+              postgresql_where=text("status IN ('active','handed_over')")),
     )
 
 
@@ -272,6 +288,10 @@ class QRToken(Base):
     used_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
     used_by: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    __table_args__ = (
+        CheckConstraint("purpose IN ('dropoff','pickup')", name="ck_qr_purpose"),
+        CheckConstraint("status IN ('active','used','revoked')", name="ck_qr_status"),
+    )
 
 
 class Notification(Base):
@@ -292,6 +312,7 @@ class MockPayment(Base):
     amount: Mapped[int] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(20), default="mock_recorded")
     note: Mapped[str] = mapped_column(String(200), default="模擬紀錄：未進行真實付款或撥款")
+    __table_args__ = (CheckConstraint("amount >= 0", name="ck_payment_amount"),)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 

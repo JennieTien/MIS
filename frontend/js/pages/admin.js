@@ -139,14 +139,15 @@ const PANELS = {
   async cats(p, reload) {
     const cats = await get("/api/admin/categories");
     const row = (c) => `<tr data-id="${c.id}"><td><input class="input" data-f="name" value="${esc(c.name)}"></td><td><input class="input" data-f="slug" value="${esc(c.slug)}"></td>
+      <td><select class="select" data-f="section" style="min-width:110px"><option value="appliance" ${c.section === "appliance" ? "selected" : ""}>大型家電</option><option value="daily" ${c.section !== "appliance" ? "selected" : ""}>生活用品</option></select></td>
       <td><input type="checkbox" data-f="is_electric" ${c.is_electric ? "checked" : ""}></td><td><input class="input" type="number" data-f="reference_price" value="${c.reference_price ?? ""}" style="width:100px"></td>
       <td><input class="input" type="number" data-f="sort" value="${c.sort}" style="width:70px"></td><td><input type="checkbox" data-f="active" ${c.active ? "checked" : ""}></td>
       <td><button class="btn sm" data-save>${c.id ? "儲存" : "新增"}</button></td></tr>`;
     p.innerHTML = `<p class="small muted">參考價會在同類商品資料不足時，作為賣家的「系統建議價」。</p>
-      ${table(["名稱", "代碼", "電器", "參考價", "排序", "啟用", ""], [...cats.map(row), row({ id: 0, name: "", slug: "", is_electric: false, reference_price: null, sort: cats.length, active: true })])}`;
+      ${table(["名稱", "代碼", "分區", "電器", "參考價", "排序", "啟用", ""], [...cats.map(row), row({ id: 0, name: "", slug: "", section: "daily", is_electric: false, reference_price: null, sort: cats.length, active: true })])}`;
     p.querySelectorAll("[data-save]").forEach((b) => b.addEventListener("click", () => run(b, async () => {
       const tr = b.closest("tr"), f = (k) => tr.querySelector(`[data-f="${k}"]`);
-      const body = { name: f("name").value.trim(), slug: f("slug").value.trim(), is_electric: f("is_electric").checked,
+      const body = { name: f("name").value.trim(), slug: f("slug").value.trim(), is_electric: f("is_electric").checked, section: f("section").value,
         reference_price: f("reference_price").value ? +f("reference_price").value : null, sort: +f("sort").value, active: f("active").checked };
       const id = +tr.dataset.id;
       if (id) await put(`/api/admin/categories/${id}`, body); else await post("/api/admin/categories", body);

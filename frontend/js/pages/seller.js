@@ -38,7 +38,7 @@ export async function render(view) {
     }
     if (a === "withdraw" && !(await confirmDialog("撤回編輯？", "商品會回到草稿狀態，入庫預約也會一併取消。"))) return;
     if (a === "cancel" && !(await confirmDialog("取消刊登？", "取消後此商品不會上架，且無法復原。", "取消刊登"))) return;
-    if (a === "donate" && !(await confirmDialog("改為捐贈／回收？", "商品將交由NCCU Dorm Market轉贈或環保回收，不會退回給您。"))) return;
+    if (a === "donate" && !(await confirmDialog("改為捐贈／回收？", "商品將交由 NCCU Dorm Market 轉贈或環保回收，不會退回給您。"))) return;
     await run(b, async () => {
       await post(`/api/seller/items/${id}/${a}`);
       toast("已更新");

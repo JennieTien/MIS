@@ -9,9 +9,19 @@ class Base(DeclarativeBase):
 
 
 def make_engine(url: str = DATABASE_URL):
-    if url.startswith("sqlite:///"):
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+    if url.startswith("postgres://"):  # Render / Heroku 風格的網址
+        url = "postgresql+psycopg://" + url[len("postgres://"):]
+    elif url.startswith("postgresql://"):
+        url = "postgresql+psycopg://" + url[len("postgresql://"):]
+
+    if not url.startswith("sqlite"):
+        # PostgreSQL：預訂時以 SELECT ... FOR UPDATE 鎖定買家與商品列（見 services/reservations.py），
+        # 再搭配條件式 UPDATE 與部分唯一索引，避免重複預訂。
+        return create_engine(url, pool_pre_ping=True)
+
     eng = create_engine(url, connect_args={"check_same_thread": False, "timeout": 15})
 
     @event.listens_for(eng, "connect")

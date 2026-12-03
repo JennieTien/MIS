@@ -60,7 +60,8 @@ def choose_slot(rid: int, body: SlotBody, user: User = Depends(buyer_only), db: 
     r = own_res(db, rid, user)
     if r.status != ResStatus.ACTIVE:
         raise HTTPException(409, "此預訂無法變更取貨時段")
-    slot = db.get(OpenDaySlot, body.slot_id)
+    # 鎖定時段列（PostgreSQL：FOR UPDATE；SQLite 已由 BEGIN IMMEDIATE 序列化），避免超額
+    slot = db.scalar(select(OpenDaySlot).where(OpenDaySlot.id == body.slot_id).with_for_update())
     if not slot:
         raise HTTPException(404, "時段不存在")
     if r.pickup_slot_id != slot.id:

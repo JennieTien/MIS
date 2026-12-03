@@ -1,0 +1,483 @@
+# NCCU Dorm Market 開發計畫（DEVELOPMENT_PLAN）
+
+對照規格書〈NCCU 宿續 Dorm Exchange〉檢查專案後的紀錄：專案架構、資料庫設計、目前進度與開發順序。
+
+- **最後更新**：2026-12-04
+- **團隊已決定**：保留現有技術架構、維持現在的藍灰配色、首頁直接打開市集（不另做介紹頁）
+
+**狀態標示**
+
+| 標示 | 意思 |
+|---|---|
+| ✅ | 已完成，有自動測試 |
+| 🟢 | 程式已完成，但需要實機或外部服務才能驗證，**尚未驗證** |
+| 🟡 | Demo 或部分完成，**不是正式功能** |
+| ⬜ | 尚未開始 |
+
+---
+
+## 1. 檔案總覽
+
+```
+MIS/
+├─ backend/                   後端（Python / FastAPI）
+│  ├─ main.py                 App 入口、路由註冊、提供前端靜態檔
+│  ├─ config.py               讀取環境變數
+│  ├─ database.py             資料庫連線（SQLite / PostgreSQL）與鎖定策略
+│  ├─ models.py               資料表定義（資料庫結構的唯一來源）
+│  ├─ seed.py                 初始資料、既有資料庫自動升級（migrate）
+│  ├─ export_schema.py        由 models.py 產生 docs/schema_postgres.sql
+│  ├─ state_machine.py        商品狀態機：每種狀態轉換由誰執行、需要什麼條件
+│  ├─ auth.py                 政大信箱驗證、登入 token、角色檢查
+│  ├─ serializers.py          API 輸出格式（含儲位公開規則）
+│  ├─ settings_store.py       系統設定（日期、上限…）讀寫
+│  ├─ routers/                API
+│  │  ├─ auth_routes.py       寄送驗證碼、驗證、個人資料
+│  │  ├─ public.py            市集、商品、類別、總覽、通知
+│  │  ├─ seller.py            刊登、照片、AI、入庫預約
+│  │  ├─ buyer.py             預訂、取貨時段、確認收貨
+│  │  ├─ staff.py             掃描 QR、入庫報到、品管、交付、現場現貨
+│  │  └─ admin.py             設定、類別、時段、儲位、使用者、統計、廣播
+│  └─ services/
+│     ├─ reservations.py      預訂鎖定、取消、交付、確認收貨
+│     ├─ qr.py                QR token 產生與一次性核銷
+│     ├─ mailer.py            SMTP 寄送驗證碼
+│     ├─ ai_vision.py         照片外觀分析（Demo / Claude）
+│     └─ ai_copywriter.py     商品描述（範本 / Claude）
+├─ frontend/                  前端（原生 HTML / CSS / JS，不需建置）
+│  ├─ index.html
+│  ├─ css/style.css
+│  └─ js/
+│     ├─ app.js               路由與導覽列
+│     ├─ api.js               呼叫後端 API
+│     ├─ ui.js                共用元件（商品卡、標籤、倒數、對話框）
+│     ├─ ar.js                AR 測量（WebXR）
+│     └─ pages/               market, item, sell, seller, storage, buyer, reserve, pickup,
+│                             staff, admin, login, me, notifications, landing（首頁＝市集）
+├─ tests/
+│  ├─ conftest.py             測試環境（暫存資料庫、示範帳號）
+│  ├─ test_flows.py           登入、權限、完整交易流程、併發預訂
+│  └─ test_phase1.py          類別分區、尺寸篩選、舊資料庫升級
+├─ docs/schema_postgres.sql   PostgreSQL DDL（自動產生）
+├─ data/                      本機資料庫與上傳照片（不進 git）
+├─ requirements.txt           Python 套件
+├─ Dockerfile、docker-compose.yml、.env.example
+└─ README.md、SMTP_SETUP.md、DEVELOPMENT_PLAN.md
+```
+
+## 2. 技術與套件
+
+| 層 | 技術 | 說明 |
+|---|---|---|
+| 後端 | Python 3.11+、FastAPI、Uvicorn、SQLAlchemy 2、Pydantic 2 | REST API，所有規則在後端驗證 |
+| 資料庫 | SQLite（預設）／PostgreSQL | 設定 `DX_DATABASE_URL` 或 `DATABASE_URL` 即改用 PostgreSQL（驅動：psycopg 3） |
+| 前端 | 原生 HTML / CSS / ES Modules | 沒有 npm 套件、不需建置；由 FastAPI 直接提供 |
+| 圖片 | Pillow | 照片品質檢查、送 AI 前壓縮 |
+| QR Code | `qrcode`（後端產生）；瀏覽器 BarcodeDetector 或 jsQR（掃描） | jsQR 在需要時**從 CDN 載入**，Staff 裝置需能上網 |
+| 寄信 | Python 內建 smtplib | |
+| AI（選配） | `anthropic` SDK | 只有 `DX_AI_PROVIDER=claude` 時才會使用 |
+| 測試 | pytest、httpx | 同一套測試可在 SQLite 與 PostgreSQL 執行 |
+| 部署 | Docker | |
+
+**為什麼不換成規格建議的 React + Node + Supabase**：規格寫的是「目前專案沒有既定架構時」才建議那套技術。本專案已有可運作的架構和測試，規格也要求不覆蓋已完成的程式碼，開發機也沒有安裝 Node.js。因此保留現有架構，只補上 PostgreSQL 支援。
+
+## 3. 已完成的功能
+
+| 規格功能 | 狀態 | 說明 |
+|---|---|---|
+| F1 政大信箱驗證 | ✅ | 只限 `@g.nccu.edu.tw`；6 位數驗證碼 10 分鐘有效、單次使用、30 秒內不能重寄、錯 5 次失效 |
+| 　寄出真實驗證信 | 🟢 | 本機搭配 Gmail SMTP 已實測收信成功；**雲端部署版寄不出去，原因尚未確認**（見第 7 節） |
+| F2 倒數、重要日期 | ✅ | 退宿、上架截止、開學日由 Admin 設定 |
+| 　站內通知、Admin 廣播 | ✅ | |
+| F3 刊登（出售／捐贈、照片、類別） | ✅ | 類別分「大型家電／生活用品」兩區 |
+| F3/F5 AI 外觀分析 | 🟡 | **目前是 Demo**：只做照片品質檢查（解析度、亮度、清晰度），畫面標示「非 AI 判讀」。Claude 版本已寫好，但**尚未設定 API 金鑰、從未實際執行** |
+| F4 AR 測量 | 🟢 | WebXR hit-test，不支援時改手動輸入；**尚未在實機驗證** |
+| F5 人工品管（最終決定由工作人員） | ✅ | AI 永遠不會判定電器功能；未測試標示 Not Tested |
+| F6 按鈕式問答 + 商品描述 | ✅ | 目前用**範本**組合賣家提供的事實（不是 AI）；Claude 潤飾版本未串接 |
+| F6 建議售價 | ✅ | 平台同類成交中位數（≥ 3 筆）或 Admin 參考價；沒有資料就顯示「暫無建議價」，不是 AI、不虛構行情 |
+| F7 入庫預約（容量上限、QR Code） | ✅ | QR 內容只有隨機 token，不含個資 |
+| F8 入庫報到、品管、儲位、退件 | ✅ | 相機掃描為 🟢（需實機） |
+| F9 買家 Dashboard | ✅ | 開學倒數、可預訂件數、預訂清單 |
+| F10 市集（搜尋、篩選、排序、規格比較） | ✅ | 類別、價格／免費、外觀、自訂長寬高、功能測試、供應狀態 |
+| F11 線上預訂（防重複） | ✅ | 8 個人同時搶同一件只有 1 人成功（SQLite 與 PostgreSQL 都測過） |
+| F12 Open Day 時段選擇 | ✅ | |
+| F13 QR 取貨核銷 | ✅ | 每張只能核銷一次；未交付不能確認收貨 |
+| 捐贈（NT$0、FREE） | ✅ | |
+| 金流 | 🟡 | **模擬紀錄**，介面標示「未實際付款或撥款」 |
+| Admin 統計、品管、倉儲、Open Day 管理 | ✅ | |
+| 操作紀錄（audit log） | ✅ | 每次狀態轉換都記錄 |
+
+## 4. 缺少的功能
+
+| 規格 | 缺少什麼 | Phase |
+|---|---|---|
+| F2 | **自動提醒**：退宿前提醒刊登、提醒未預約入庫的賣家、開學前提醒買家確認預訂（目前只能由 Admin 手動廣播） | 2 |
+| F3 | AI 辨識**品牌與型號**（目前只建議類別與商品類型） | 3 |
+| F3 | AI 依商品內容建議**需要補拍的角度**（例如背面、插頭、瑕疵特寫）。目前只有依照片品質（太暗、模糊、解析度低）建議重拍，這部分不是 AI | 3 |
+| F5 | AI 外觀等級改用 Like New / Good / Fair / Poor（目前回傳 1–5 分） | 3 |
+| F12 | **Open Day 活動頁**（日期、地點、介紹、已預訂數、現貨數；未預訂的新生也能看） | 4 |
+| 頁面 | **Donation Area 頁**（目前只能在市集篩選「免費」） | 4 |
+| 頁面 | 規格的「AR Measurement」「Storage Reservation」等已整合在刊登與賣家流程中，沒有獨立頁面，不影響功能 | — |
+| 資料庫 | Row Level Security：不採用，理由見 5.4 | — |
+
+## 5. 資料庫設計（PostgreSQL）
+
+可執行的完整 DDL：[`docs/schema_postgres.sql`](docs/schema_postgres.sql)，由 `python -m backend.export_schema > docs/schema_postgres.sql` 從 `backend/models.py` 產生，已在 PostgreSQL 實際執行驗證。修改資料表時改 `models.py`，再重新產生 SQL 與下方欄位表。
+
+### 5.1 規格的 11 張表與實際資料表
+
+| 規格 | 實際資料表 |
+|---|---|
+| Users | `users`、`email_codes`、`auth_tokens` |
+| Products | `items`、`item_photos`、`categories`、`ai_analyses` |
+| Orders | `reservations` |
+| Notifications | `notifications` |
+| Important_Dates | `system_settings`（`move_out_date`、`semester_start_date`、`listing_deadline`） |
+| Storage_Appointments | `dropoff_slots`、`dropoff_appointments` |
+| Warehouse_Inventory | `storage_slots` + `items.storage_slot_id`、`items.stored_at` |
+| Quality_Inspections | `inspections` |
+| Pickup_Records | `reservations.handed_over_at / handed_over_by`、`qr_tokens.used_at / used_by` |
+| Open_Day_Events | `openday_slots` + `system_settings`（`open_day_name`、`open_day_location`） |
+| Payment_Records | `mock_payments`（模擬） |
+| （額外） | `audit_logs`（操作紀錄）、`qr_tokens`（QR 憑證） |
+
+### 5.2 資料關聯
+
+- 一位使用者（`users`）可刊登多件商品：`items.seller_id → users.id`
+- 一件商品有多張照片、多筆 AI 分析、多筆品管紀錄：`item_photos / ai_analyses / inspections.item_id → items.id`
+- 每筆品管記錄經手的工作人員：`inspections.staff_id → users.id`
+- 一件商品可有多筆歷史預訂，但**同時只能有一筆有效預訂**（部分唯一索引 `uq_reservation_item_open`）
+- 一筆預訂對應一位買家、一件商品、一個取貨時段：`reservations.buyer_id / item_id / pickup_slot_id`
+- 一筆入庫預約對應一位賣家、一件商品、一個時段：`dropoff_appointments.seller_id / item_id / slot_id`
+- 商品通過品管才會分配儲位：`items.storage_slot_id → storage_slots.id`；一個儲位同時只放一件在庫商品（`uq_item_slot_in_use`）
+- 一筆完成的出售預訂對應一筆模擬款項：`mock_payments.reservation_id → reservations.id`
+- QR 憑證以 `purpose`（dropoff / pickup）+ `ref_id` 指向入庫預約或預訂
+
+### 5.3 防止重複預訂、超額、重複核銷
+
+1. 預訂：`UPDATE items SET status='reserved' WHERE id=? AND status='available'`，影響筆數不是 1 就拒絕
+2. 部分唯一索引：同一商品只能有一筆 `active / handed_over` 預訂
+3. 每人預訂上限、時段容量：SQLite 以 `BEGIN IMMEDIATE` 序列化；PostgreSQL 以 `SELECT … FOR UPDATE` 鎖定買家列與時段列
+4. QR 核銷：`UPDATE qr_tokens SET status='used' WHERE id=? AND status='active'`
+5. CHECK 限制：狀態值、價格 ≥ 0、捐贈品價格必須為 0、尺寸 > 0、容量 > 0
+
+### 5.4 Row Level Security
+
+RLS 是給「瀏覽器直接連資料庫」的架構用的（例如 Supabase 前端直接查詢）。本專案的瀏覽器不會直接接觸資料庫，所有讀寫都經過後端，由後端依角色檢查權限（`auth.py`、`state_machine.py`），並有自動測試。因此目前不啟用 RLS。若日後改成前端直連資料庫，再依擁有者欄位（`items.seller_id`、`reservations.buyer_id`、`notifications.user_id`）撰寫 policy。
+
+### 5.5 各資料表欄位
+
+#### `categories`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `name` | VARCHAR(50) | ✔ |  |  |
+| `slug` | VARCHAR(50) | ✔ | UNIQUE |  |
+| `is_electric` | BOOLEAN | ✔ |  | `false` |
+| `section` | VARCHAR(20) | ✔ |  | `daily` |
+| `reference_price` | INTEGER |  |  |  |
+| `sort` | INTEGER | ✔ |  | `0` |
+| `active` | BOOLEAN | ✔ |  | `true` |
+
+#### `dropoff_slots`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `dorm_area` | VARCHAR(10) | ✔ |  |  |
+| `date` | DATE | ✔ |  |  |
+| `start_time` | VARCHAR(5) | ✔ |  |  |
+| `end_time` | VARCHAR(5) | ✔ |  |  |
+| `capacity` | INTEGER | ✔ |  | `30` |
+| `location` | VARCHAR(100) | ✔ |  | `''` |
+
+- CHECK `ck_dropoff_slots_capacity`：`capacity > 0`
+
+#### `email_codes`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `email` | VARCHAR(200) | ✔ | INDEX |  |
+| `code_hash` | VARCHAR(128) | ✔ |  |  |
+| `expires_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  |  |
+| `attempts` | INTEGER | ✔ |  | `0` |
+| `used` | BOOLEAN | ✔ |  | `false` |
+| `created_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
+
+#### `openday_slots`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `date` | DATE | ✔ |  |  |
+| `start_time` | VARCHAR(5) | ✔ |  |  |
+| `end_time` | VARCHAR(5) | ✔ |  |  |
+| `capacity` | INTEGER | ✔ |  | `40` |
+| `location` | VARCHAR(100) | ✔ |  | `''` |
+
+- CHECK `ck_openday_slots_capacity`：`capacity > 0`
+
+#### `storage_slots`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `code` | VARCHAR(30) | ✔ | UNIQUE |  |
+| `zone` | VARCHAR(10) | ✔ |  |  |
+| `area` | VARCHAR(50) | ✔ |  |  |
+| `active` | BOOLEAN | ✔ |  | `true` |
+
+#### `system_settings`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `key` | VARCHAR(60) | ✔ | PK |  |
+| `value` | TEXT | ✔ |  |  |
+| `updated_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
+
+#### `users`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `email` | VARCHAR(200) | ✔ | UNIQUE INDEX |  |
+| `name` | VARCHAR(100) | ✔ |  | `''` |
+| `roles` | VARCHAR(100) | ✔ |  | `buyer,seller` |
+| `dorm_area` | VARCHAR(10) |  |  |  |
+| `is_active` | BOOLEAN | ✔ |  | `true` |
+| `created_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
+
+#### `audit_logs`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `actor_id` | INTEGER |  | FK → `users.id` |  |
+| `action` | VARCHAR(50) | ✔ |  |  |
+| `item_id` | INTEGER |  | INDEX |  |
+| `from_status` | VARCHAR(30) |  |  |  |
+| `to_status` | VARCHAR(30) |  |  |  |
+| `detail` | TEXT | ✔ |  | `''` |
+| `created_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
+
+#### `auth_tokens`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `token_hash` | VARCHAR(128) | ✔ | UNIQUE INDEX |  |
+| `user_id` | INTEGER | ✔ | FK → `users.id` |  |
+| `expires_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  |  |
+
+#### `items`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `seller_id` | INTEGER | ✔ | FK → `users.id` INDEX |  |
+| `title` | VARCHAR(100) | ✔ |  | `''` |
+| `category_id` | INTEGER |  | FK → `categories.id` |  |
+| `listing_type` | VARCHAR(10) | ✔ |  | `sell` |
+| `price` | INTEGER | ✔ |  | `0` |
+| `status` | VARCHAR(30) | ✔ | INDEX | `draft` |
+| `length_cm` | FLOAT |  |  |  |
+| `width_cm` | FLOAT |  |  |  |
+| `height_cm` | FLOAT |  |  |  |
+| `dims_source` | VARCHAR(10) |  |  |  |
+| `seller_condition` | INTEGER |  |  |  |
+| `usage_period` | VARCHAR(20) |  |  |  |
+| `has_manual` | BOOLEAN |  |  |  |
+| `accessories` | VARCHAR(10) |  |  |  |
+| `function_status` | VARCHAR(20) |  |  |  |
+| `defects_note` | TEXT | ✔ |  | `''` |
+| `description` | TEXT | ✔ |  | `''` |
+| `description_source` | VARCHAR(30) |  |  |  |
+| `description_confirmed` | BOOLEAN | ✔ |  | `false` |
+| `grade` | VARCHAR(2) |  |  |  |
+| `function_test` | VARCHAR(20) | ✔ |  | `not_tested` |
+| `storage_slot_id` | INTEGER |  | FK → `storage_slots.id` |  |
+| `planned_slot_id` | INTEGER |  | FK → `storage_slots.id` |  |
+| `stored_at` | TIMESTAMP WITHOUT TIME ZONE |  |  |  |
+| `created_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
+| `updated_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
+
+- 部分唯一索引 `uq_item_slot_in_use`（storage_slot_id）WHERE `storage_slot_id IS NOT NULL AND status IN ('stored','available','reserved')`
+- CHECK `ck_item_seller_condition`：`seller_condition IS NULL OR seller_condition BETWEEN 1 AND 5`
+- CHECK `ck_item_status`：`status IN ('draft','pending_inspection','stored','available','reserved','sold','picked_up','rejected','donation','cancelled')`
+- CHECK `ck_item_listing_type`：`listing_type IN ('sell','donate')`
+- CHECK `ck_item_price`：`price >= 0 AND (listing_type = 'sell' OR price = 0)`
+- CHECK `ck_item_dims_positive`：`(length_cm IS NULL OR length_cm > 0) AND (width_cm IS NULL OR width_cm > 0) AND (height_cm IS NULL OR height_cm > 0)`
+
+#### `notifications`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `user_id` | INTEGER |  | FK → `users.id` INDEX |  |
+| `title` | VARCHAR(100) | ✔ |  |  |
+| `body` | TEXT | ✔ |  | `''` |
+| `read` | BOOLEAN | ✔ |  | `false` |
+| `created_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
+
+#### `qr_tokens`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `token` | VARCHAR(64) | ✔ | UNIQUE INDEX |  |
+| `purpose` | VARCHAR(10) | ✔ |  |  |
+| `ref_id` | INTEGER | ✔ |  |  |
+| `user_id` | INTEGER | ✔ | FK → `users.id` |  |
+| `status` | VARCHAR(10) | ✔ |  | `active` |
+| `used_at` | TIMESTAMP WITHOUT TIME ZONE |  |  |  |
+| `used_by` | INTEGER |  | FK → `users.id` |  |
+| `created_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
+
+- CHECK `ck_qr_status`：`status IN ('active','used','revoked')`
+- CHECK `ck_qr_purpose`：`purpose IN ('dropoff','pickup')`
+
+#### `ai_analyses`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `item_id` | INTEGER | ✔ | FK → `items.id` INDEX |  |
+| `kind` | VARCHAR(20) | ✔ |  |  |
+| `provider` | VARCHAR(50) | ✔ |  |  |
+| `is_demo` | BOOLEAN | ✔ |  |  |
+| `result_json` | TEXT | ✔ |  |  |
+| `created_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
+
+#### `dropoff_appointments`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `item_id` | INTEGER | ✔ | FK → `items.id` INDEX |  |
+| `seller_id` | INTEGER | ✔ | FK → `users.id` |  |
+| `slot_id` | INTEGER | ✔ | FK → `dropoff_slots.id` |  |
+| `status` | VARCHAR(20) | ✔ |  | `booked` |
+| `checked_in_at` | TIMESTAMP WITHOUT TIME ZONE |  |  |  |
+| `checked_in_by` | INTEGER |  | FK → `users.id` |  |
+| `created_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
+
+- 部分唯一索引 `uq_dropoff_item_open`（item_id）WHERE `status IN ('booked','checked_in')`
+- CHECK `ck_dropoff_status`：`status IN ('booked','checked_in','cancelled')`
+
+#### `inspections`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `item_id` | INTEGER | ✔ | FK → `items.id` INDEX |  |
+| `staff_id` | INTEGER | ✔ | FK → `users.id` |  |
+| `length_cm` | FLOAT |  |  |  |
+| `width_cm` | FLOAT |  |  |  |
+| `height_cm` | FLOAT |  |  |  |
+| `photos_match` | BOOLEAN | ✔ |  | `true` |
+| `function_test` | VARCHAR(20) | ✔ |  |  |
+| `test_notes` | TEXT | ✔ |  | `''` |
+| `grade` | VARCHAR(2) |  |  |  |
+| `result` | VARCHAR(10) | ✔ |  |  |
+| `notes` | TEXT | ✔ |  | `''` |
+| `suggestion` | VARCHAR(20) |  |  |  |
+| `storage_slot_id` | INTEGER |  | FK → `storage_slots.id` |  |
+| `created_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
+
+#### `item_photos`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `item_id` | INTEGER | ✔ | FK → `items.id` INDEX |  |
+| `path` | VARCHAR(200) | ✔ |  |  |
+| `kind` | VARCHAR(10) | ✔ |  | `photo` |
+| `created_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
+
+#### `reservations`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `item_id` | INTEGER | ✔ | FK → `items.id` INDEX |  |
+| `buyer_id` | INTEGER | ✔ | FK → `users.id` INDEX |  |
+| `status` | VARCHAR(20) | ✔ |  | `active` |
+| `pickup_slot_id` | INTEGER |  | FK → `openday_slots.id` |  |
+| `channel` | VARCHAR(10) | ✔ |  | `online` |
+| `created_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
+| `handed_over_at` | TIMESTAMP WITHOUT TIME ZONE |  |  |  |
+| `handed_over_by` | INTEGER |  | FK → `users.id` |  |
+| `completed_at` | TIMESTAMP WITHOUT TIME ZONE |  |  |  |
+| `cancelled_at` | TIMESTAMP WITHOUT TIME ZONE |  |  |  |
+| `cancel_reason` | VARCHAR(200) | ✔ |  | `''` |
+
+- 部分唯一索引 `uq_reservation_item_open`（item_id）WHERE `status IN ('active','handed_over')`
+- CHECK `ck_reservation_status`：`status IN ('active','handed_over','completed','cancelled','no_show')`
+- CHECK `ck_reservation_channel`：`channel IN ('online','walkin')`
+
+#### `mock_payments`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `reservation_id` | INTEGER | ✔ | FK → `reservations.id` |  |
+| `amount` | INTEGER | ✔ |  |  |
+| `status` | VARCHAR(20) | ✔ |  | `mock_recorded` |
+| `note` | VARCHAR(200) | ✔ |  | `模擬紀錄：未進行真實付款或撥款` |
+| `created_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
+
+- CHECK `ck_payment_amount`：`amount >= 0`
+
+## 6. 開發順序
+
+### Phase 1：基本市集　✅ 已完成（2026-12-03）
+
+架構與資料庫設計、PostgreSQL 支援、政大信箱驗證、市集、商品頁、刊登、線上預訂、買家與賣家 Dashboard。
+
+本次補上：類別分區與新類別、免費篩選、自訂長寬高篩選、規格並排比較、買家歡迎列、CHECK 限制、PostgreSQL schema。
+
+### Phase 2：宿舍倉儲
+
+| 順序 | 工作 | 狀態 |
+|---|---|---|
+| 2-1 | 自動提醒：每天檢查重要日期，發站內通知給對應的使用者（未刊登的住宿生、未預約入庫的賣家、未選取貨時段的買家） | ⬜ |
+| 2-2 | Admin 可開關提醒、調整提前天數 | ⬜ |
+| 2-3 | 實機驗證：手機相機掃描入庫 QR Code | 🟢 |
+
+其餘（重要日期、倒數、入庫預約、儲位、品管、退件）已完成。
+
+### Phase 3：AI 功能（需要 Anthropic API 金鑰）
+
+| 順序 | 工作 | 狀態 |
+|---|---|---|
+| 3-1 | 設定 API 金鑰，實際驗證現有 Claude 外觀分析與描述潤飾 | 🟡 |
+| 3-2 | AI 辨識品牌、型號（資訊足夠時） | ⬜ |
+| 3-3 | AI 依商品內容建議需要補拍的角度 | ⬜ |
+| 3-4 | 外觀等級改用 Like New / Good / Fair / Poor | ⬜ |
+| 3-5 | 實機驗證 AR 測量（Android Chrome） | 🟢 |
+
+### Phase 4：Open Day 與交易
+
+| 順序 | 工作 | 狀態 |
+|---|---|---|
+| 4-1 | Open Day 活動頁 | ⬜ |
+| 4-2 | Donation Area 頁 | ⬜ |
+| 4-3 | 實機驗證：Open Day 掃描取貨 QR Code | 🟢 |
+| 4-4 | 真實金流（需合法金流商合約，現階段維持模擬） | 🟡 |
+
+其餘（取貨核銷、交付、確認收貨、現場現貨、捐贈、模擬金流）已完成。
+
+## 7. 需要外部服務、環境變數或特殊裝置的功能
+
+| 功能 | 需要什麼 | 目前狀態 |
+|---|---|---|
+| 驗證信 | SMTP 帳號：`SMTP_HOST`、`SMTP_PORT`、`SMTP_SECURITY`、`SMTP_USER`、`SMTP_PASSWORD`、`SMTP_FROM`；正式環境 `DX_DEV_MODE=0` | 本機已實測可寄出。雲端版寄不出去，可能是平台擋 SMTP port（Render 免費方案、Railway Free/Hobby 會擋），或平台上沒設定這些變數，待確認 |
+| AI 外觀分析、描述潤飾 | `DX_AI_PROVIDER=claude`、`ANTHROPIC_API_KEY`（依用量計費） | **未串接**，目前使用 Demo |
+| 市場行情 | 可靠的價格資料來源 | 沒有，因此只用平台內資料與 Admin 參考價 |
+| AR 測量 | Android Chrome + ARCore 手機、HTTPS | 未實機驗證；iOS Safari 不支援，會改手動輸入 |
+| 相機掃描 QR Code | 手機相機、HTTPS；不支援 BarcodeDetector 的瀏覽器需能連到 CDN 下載 jsQR | 未實機驗證；可手動輸入代碼 |
+| 真實金流 | 合法金流商（綠界、藍新、LINE Pay 等）商店帳號 | 未串接，只有模擬紀錄 |
+| 正式資料庫 | `DX_DATABASE_URL` 或 `DATABASE_URL`（PostgreSQL） | 程式已支援並通過測試；雲端免費方案的硬碟常在重新部署時清空，正式上線建議使用 |
+| 其他設定 | `DX_EMAIL_DOMAIN`、`DX_ADMIN_EMAILS`、`DX_SEED_DEMO`、`DX_DATA_DIR` | 見 README |

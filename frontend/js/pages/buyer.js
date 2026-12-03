@@ -9,6 +9,8 @@ export async function render(view) {
 
   view.innerHTML = `
     <h1 class="page-title">My Reservations<span class="en">買家中心・我的預訂</span></h1>
+    <div class="notice" style="margin-bottom:14px">Welcome to NCCU Dorm Market！倉庫目前有 <strong>${ov.warehouse.available}</strong> 件商品可預訂，
+      已預訂 ${ov.warehouse.reserved} 件。${ov.open_day?.name ? `取貨活動：${esc(ov.open_day.name)}` : ""}　<a href="#/market">去逛逛 ›</a></div>
     <div class="countdowns" style="margin-top:0">
       <div class="countdown-card"><div class="k">距離開學入宿</div><div class="v">${countdownHTML(ov.semester_start_date)}</div><div class="d">${fmtDate(ov.semester_start_date?.slice(0, 10))}</div></div>
       <div class="countdown-card"><div class="k">有效預訂</div><div class="v">${data.open_count}<small>/ ${data.limit} 件</small></div><div class="d">合計 NT$ ${total.toLocaleString()}（尚未串接線上金流）</div></div>

@@ -2,7 +2,8 @@
 
 - 每人同時有效預訂（active / handed_over）上限由 SystemSetting.reservation_limit 控制（預設 3）。
 - 鎖定商品使用條件式 UPDATE（WHERE status='available'），並搭配資料庫部分唯一索引，
-  確保同一件商品只會有一筆有效預訂；整個交易以 BEGIN IMMEDIATE 序列化。
+  確保同一件商品只會有一筆有效預訂。SQLite 以 BEGIN IMMEDIATE 序列化整個交易；
+  PostgreSQL 以 SELECT ... FOR UPDATE 鎖定買家列。
 """
 from fastapi import HTTPException
 from sqlalchemy import func, select, update
@@ -29,6 +30,8 @@ def reserve(db: Session, item_id: int, buyer: User, actor: User, actor_role: str
     if actor_role not in sm.TRANSITIONS[(S.AVAILABLE, S.RESERVED)]:
         raise HTTPException(403, "沒有權限預訂")
 
+    # 鎖定買家列：同一買家的預訂依序處理，「每人上限」檢查才不會被同時送出的請求繞過
+    db.execute(select(User.id).where(User.id == buyer.id).with_for_update())
     limit = reservation_limit(db)
     if open_count(db, buyer.id) >= limit:
         raise HTTPException(409, f"每人同時最多預訂 {limit} 件商品，請先完成取貨或取消其他預訂")

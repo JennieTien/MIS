@@ -6,7 +6,7 @@ DX_SEED_DEMO=1（預設）時另外建立四種角色的示範帳號與幾件已
 import os
 from datetime import date, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import inspect, select, text
 from sqlalchemy.orm import Session
 
 from .database import Base, engine, SessionLocal
@@ -19,25 +19,50 @@ DEFAULT_SETTINGS = {
     "listing_deadline": "2027-06-18T23:59:00+08:00",
     "reservation_limit": 3,
     "show_full_location": False,
-    "open_day_name": "NCCU NCCU Dorm Market Open Day",
+    "open_day_name": "NCCU 宿續 Open Day",
     "open_day_location": "自強十舍地下室交誼廳",
     "no_show_rule": "Open Day 結束後仍未取貨的預訂，由管理員取消並重新釋出商品。",
 }
 
+# (名稱, 代碼, 是否電器, 參考價, 分區)。參考價只是管理員可調整的初始值；None = 不提供建議價，不虛構行情
 CATEGORIES = [
-    ("小冰箱", "mini_fridge", True, 1500),
-    ("除濕機", "dehumidifier", True, 1200),
-    ("電風扇", "fan", True, 300),
-    ("整理櫃", "storage", False, 200),
-    ("其他", "other", False, None),
+    ("小冰箱", "mini_fridge", True, 1500, "appliance"),
+    ("除濕機", "dehumidifier", True, 1200, "appliance"),
+    ("電風扇", "fan", True, 300, "appliance"),
+    ("整理櫃", "storage", False, 200, "appliance"),
+    ("收納箱", "storage_box", False, None, "daily"),
+    ("衣架", "hanger", False, None, "daily"),
+    ("廚具", "kitchenware", False, None, "daily"),
+    ("寢具", "bedding", False, None, "daily"),
+    ("其他", "other", False, None, "daily"),
 ]
+SECTIONS = {"appliance": "大型家電", "daily": "生活用品"}
 
 DEMO_USERS = [
     ("admin@g.nccu.edu.tw", "系統管理員", "admin"),
-    ("staff@g.nccu.edu.tw", "NCCU Dorm Market工作人員", "staff"),
+    ("staff@g.nccu.edu.tw", "NCCU Dorm Market 工作人員", "staff"),
     ("seller.demo@g.nccu.edu.tw", "示範賣家", "buyer,seller"),
     ("buyer.demo@g.nccu.edu.tw", "示範買家", "buyer,seller"),
 ]
+
+
+def migrate(db: Session) -> None:
+    """為既有資料庫補上新欄位（create_all 只會建立新資料表，不會修改舊表）。"""
+    cols = {c["name"] for c in inspect(engine).get_columns("categories")}
+    if "section" not in cols:
+        db.execute(text("ALTER TABLE categories ADD COLUMN section VARCHAR(20) NOT NULL DEFAULT 'daily'"))
+        by_slug = {c.slug: c for c in db.scalars(select(Category))}
+        for i, (name, slug, elec, ref, section) in enumerate(CATEGORIES):
+            if slug in by_slug:
+                by_slug[slug].section = section
+                if slug == "other":
+                    by_slug[slug].sort = len(CATEGORIES) - 1  # 「其他」排在最後
+            else:  # 只在這次升級時補上規格要求的新類別；之後由 Admin 管理
+                db.add(Category(name=name, slug=slug, is_electric=elec, reference_price=ref, section=section, sort=i))
+    # 修正改名時留下的重複字樣（只有仍是舊預設值時才改，不覆蓋 Admin 自訂的名稱）
+    if get_setting(db, "open_day_name") == "NCCU NCCU Dorm Market Open Day":
+        set_setting(db, "open_day_name", DEFAULT_SETTINGS["open_day_name"])
+    db.flush()
 
 
 def init_db(seed_demo: bool | None = None) -> None:
@@ -45,6 +70,7 @@ def init_db(seed_demo: bool | None = None) -> None:
     if seed_demo is None:
         seed_demo = os.environ.get("DX_SEED_DEMO", "1") == "1"
     with SessionLocal() as db:
+        migrate(db)
         seed_base(db)
         if seed_demo:
             seed_demo_data(db)
@@ -56,8 +82,8 @@ def seed_base(db: Session) -> None:
         if get_setting(db, k) is None:
             set_setting(db, k, v)
     if not db.scalar(select(Category.id)):
-        for i, (name, slug, elec, ref) in enumerate(CATEGORIES):
-            db.add(Category(name=name, slug=slug, is_electric=elec, reference_price=ref, sort=i))
+        for i, (name, slug, elec, ref, section) in enumerate(CATEGORIES):
+            db.add(Category(name=name, slug=slug, is_electric=elec, reference_price=ref, section=section, sort=i))
     if not db.scalar(select(StorageSlot.id)):
         for zone, prefix, area in (("山上", "UP-A", "山上地下室 A 區"), ("山上", "UP-B", "山上地下室 B 區"),
                                    ("山下", "DN-A", "山下地下室 A 區"), ("山下", "DN-B", "山下地下室 B 區")):
