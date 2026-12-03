@@ -2,7 +2,6 @@ import json
 import logging
 import uuid
 from datetime import datetime
-from statistics import median
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -19,6 +18,7 @@ from ..models import (AIAnalysis, Category, DropoffAppointment, DropoffSlot, Ins
 from ..serializers import appointment_out, dropoff_slot_out, inspection_out, item_out
 from ..services import dropoffs as dropoff_svc, qr
 from ..services.ai_copywriter import get_copywriter
+from ..services import pricing
 from ..services.ai_vision import get_vision_provider
 from ..settings_store import get_setting
 
@@ -45,13 +45,15 @@ class ItemCreate(BaseModel):
 
 class ItemUpdate(BaseModel):
     title: Optional[str] = Field(default=None, max_length=60)
+    brand: Optional[str] = Field(default=None, max_length=60)
+    model_number: Optional[str] = Field(default=None, max_length=60)
     category_id: Optional[int] = None
     listing_type: Optional[Literal["sell", "donate"]] = None
     price: Optional[int] = Field(default=None, ge=0, le=100000)
     length_cm: Optional[float] = Field(default=None, gt=0, le=500)
     width_cm: Optional[float] = Field(default=None, gt=0, le=500)
     height_cm: Optional[float] = Field(default=None, gt=0, le=500)
-    dims_source: Optional[Literal["ar", "manual"]] = None
+    dims_source: Optional[Literal["ar", "ar_edited", "manual"]] = None
     seller_condition: Optional[int] = Field(default=None, ge=1, le=5)
     usage_period: Optional[Literal["lt1", "1to2", "gt2"]] = None
     has_manual: Optional[bool] = None
@@ -95,12 +97,13 @@ def update_item(item_id: int, body: ItemUpdate, user: User = Depends(seller_only
     if "category_id" in data and data["category_id"] is not None and not db.get(Category, data["category_id"]):
         raise HTTPException(400, "類別不存在")
     content_fields = set(data) - {"description", "description_confirmed"}
+    old_description = item.description
     for k, v in data.items():
         setattr(item, k, v.strip() if isinstance(v, str) else v)
     if item.listing_type == "donate":
         item.price = 0
-    if "description" in data:
-        item.description_source = item.description_source or "manual"
+    if "description" in data and (item.description != old_description or not item.description_source):
+        item.description_source = "manual"  # 賣家改寫過生成的草稿，就不再標示為 AI／範本產生
     # 商品資料改了，描述需要重新確認
     if content_fields and "description_confirmed" not in data:
         item.description_confirmed = False
@@ -184,6 +187,7 @@ def ai_describe(item_id: int, user: User = Depends(seller_only), db: Session = D
     item = own_item(db, item_id, user)
     require_draft(item)
     facts = {"title": item.title, "category": item.category.name if item.category else None,
+             "brand": item.brand, "model_number": item.model_number,
              "usage_period": item.usage_period, "seller_condition": item.seller_condition,
              "defects_note": item.defects_note, "has_manual": item.has_manual, "accessories": item.accessories,
              "function_status": item.function_status, "is_electric": item.is_electric,
@@ -205,17 +209,40 @@ def ai_describe(item_id: int, user: User = Depends(seller_only), db: Session = D
 
 
 @router.get("/price-suggestion")
-def price_suggestion(category_id: int, user: User = Depends(seller_only), db: Session = Depends(get_db)):
-    cat = db.get(Category, category_id)
+def price_suggestion(category_id: Optional[int] = None, item_id: Optional[int] = None,
+                     user: User = Depends(seller_only), db: Session = Depends(get_db)):
+    """建議售價（規則估算，非 AI）。帶 item_id 時依該商品的外觀自評與使用時間調整。"""
+    item = own_item(db, item_id, user) if item_id else None
+    cid = category_id or (item.category_id if item else None)
+    cat = db.get(Category, cid) if cid else None
     if not cat:
         raise HTTPException(404, "類別不存在")
-    prices = db.scalars(select(Item.price).where(Item.category_id == cat.id, Item.listing_type == "sell",
-                                                 Item.status.in_([S.AVAILABLE, S.RESERVED, S.SOLD]), Item.price > 0)).all()
-    if len(prices) >= 3:
-        return {"price": int(median(prices)), "basis": f"平台上 {len(prices)} 件同類商品售價中位數"}
-    if cat.reference_price:
-        return {"price": cat.reference_price, "basis": "管理員設定的類別參考價"}
-    return {"price": None, "basis": "同類商品資料不足，暫無建議價"}
+    return pricing.suggest(db, cat, item.seller_condition if item else None, item.usage_period if item else None,
+                           exclude_item_id=item.id if item else None)
+
+
+class ARMeasurement(BaseModel):
+    length_cm: float = Field(gt=0, le=500)
+    width_cm: float = Field(gt=0, le=500)
+    height_cm: float = Field(gt=0, le=500)
+    device: str = Field(default="", max_length=200)
+
+
+@router.post("/items/{item_id}/ar-measurement")
+def save_ar_measurement(item_id: int, body: ARMeasurement, user: User = Depends(seller_only),
+                        db: Session = Depends(get_db)):
+    """記錄裝置實際量到的 AR 數值（原始值留存供工作人員比對），並設為商品尺寸。"""
+    item = own_item(db, item_id, user)
+    require_draft(item)
+    dims = [round(body.length_cm, 1), round(body.width_cm, 1), round(body.height_cm, 1)]
+    db.add(AIAnalysis(item_id=item.id, kind="ar", provider="webxr-hit-test", is_demo=False,
+                      result_json=json.dumps({"length_cm": dims[0], "width_cm": dims[1], "height_cm": dims[2],
+                                              "device": body.device}, ensure_ascii=False)))
+    item.length_cm, item.width_cm, item.height_cm = dims
+    item.dims_source = "ar"
+    item.description_confirmed = False
+    db.commit()
+    return item_out(db, item, user, detail=True)
 
 
 @router.post("/items/{item_id}/submit")

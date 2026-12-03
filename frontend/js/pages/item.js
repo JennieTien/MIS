@@ -1,6 +1,6 @@
 import { get, session } from "../api.js";
 import { hasRole, navigate } from "../app.js";
-import { ACCESSORIES, CAT_ICON, DIMS_SOURCE, FUNC_LABEL, FUNC_STATUS, GRADE_LABEL, USAGE, dims, esc, funcBadge, gradeBadge,
+import { ACCESSORIES, CAT_ICON, dimsSourceText, FUNC_LABEL, FUNC_STATUS, GRADE_LABEL, USAGE, dims, esc, funcBadge, gradeBadge,
   icon, locationText, price, stars, statusBadge } from "../ui.js";
 
 export async function render(view, { id }) {
@@ -30,7 +30,8 @@ export async function render(view, { id }) {
         </div>
         <hr class="divider">
         <table class="spec">
-          <tr><th>尺寸（長×寬×高）</th><td>${dims(it.dims)}${it.dims.source ? `<div class="tiny muted">${DIMS_SOURCE[it.dims.source] || ""}</div>` : ""}</td></tr>
+          <tr><th>尺寸（長×寬×高）</th><td>${dims(it.dims)}${it.dims.source ? `<div class="tiny muted">${esc(dimsSourceText(it.dims))}</div>` : ""}</td></tr>
+          ${it.brand || it.model_number ? `<tr><th>品牌／型號</th><td>${esc([it.brand, it.model_number].filter(Boolean).join(" "))}<div class="tiny muted">賣家填寫</div></td></tr>` : ""}
           <tr><th>外觀品管等級</th><td>${it.grade ? GRADE_LABEL[it.grade] : "待工作人員品管"}${it.seller_condition ? `<div class="tiny muted">賣家自評 ${it.seller_condition}/5</div>` : ""}</td></tr>
           <tr><th>功能測試</th><td>${funcText}</td></tr>
           ${it.usage_period ? `<tr><th>使用時間</th><td>${USAGE[it.usage_period]}</td></tr>` : ""}

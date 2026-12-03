@@ -107,6 +107,8 @@ class Item(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     seller_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     title: Mapped[str] = mapped_column(String(100), default="")
+    brand: Mapped[str] = mapped_column(String(60), default="")         # 賣家填寫（可套用 AI 辨識建議）
+    model_number: Mapped[str] = mapped_column(String(60), default="")  # 賣家填寫（可套用 AI 辨識建議）
     category_id: Mapped[Optional[int]] = mapped_column(ForeignKey("categories.id"))
     listing_type: Mapped[str] = mapped_column(String(10), default="sell")  # sell / donate
     price: Mapped[int] = mapped_column(Integer, default=0)
@@ -116,7 +118,7 @@ class Item(Base):
     length_cm: Mapped[Optional[float]] = mapped_column(Float)
     width_cm: Mapped[Optional[float]] = mapped_column(Float)
     height_cm: Mapped[Optional[float]] = mapped_column(Float)
-    dims_source: Mapped[Optional[str]] = mapped_column(String(10))
+    dims_source: Mapped[Optional[str]] = mapped_column(String(10))  # ar / ar_edited / manual / staff
 
     seller_condition: Mapped[Optional[int]] = mapped_column(Integer)   # 賣家自評 1-5
     usage_period: Mapped[Optional[str]] = mapped_column(String(20))    # lt1 / 1to2 / gt2

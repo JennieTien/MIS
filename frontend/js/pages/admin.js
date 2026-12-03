@@ -51,7 +51,24 @@ const PANELS = {
         .map(([l, v]) => `<div class="stat"><div class="n">${v}</div><div class="l">${l}</div></div>`).join("")}</div>
       <div class="section-head"><h2>訂單狀態</h2></div>
       <div class="stat-grid">${Object.entries(RES_LABEL).map(([k, l]) => `<div class="stat"><div class="n">${s.reservations[k] || 0}</div><div class="l">${l}</div></div>`).join("")}</div>
-      <p class="notice small" style="margin-top:16px">金流尚未串接：「模擬交易總額」僅為系統紀錄，不代表已實際收款或撥款。</p>`;
+      <p class="notice small" style="margin-top:16px">金流尚未串接：「模擬交易總額」僅為系統紀錄，不代表已實際收款或撥款。</p>
+      <div class="card stack" style="margin-top:14px" id="ai-card"><div class="skeleton" style="height:60px"></div></div>`;
+    const ai = await get("/api/admin/ai/status");
+    const F = { demo: "Demo（未連接 AI）", "demo-template": "Demo 範本組合（非 AI）", claude: `Claude（${ai.model}）`,
+      "rule-based": "規則估算（非 AI）", "device-webxr": "裝置 WebXR（依手機支援，不支援時手動）" };
+    const card = p.querySelector("#ai-card");
+    card.innerHTML = `<div class="row between"><div class="card-title">AI 服務狀態</div>
+        ${ai.provider === "claude" ? '<button class="btn ghost sm" id="ai-verify">測試連線</button>' : ""}</div>
+      <div class="notice ${ai.provider === "demo" ? "demo" : ""} small">${esc(ai.summary)}</div>
+      ${table(["功能", "目前來源"], [["商品辨識", ai.features.recognition], ["外觀評級", ai.features.condition], ["描述生成", ai.features.description],
+        ["建議價", ai.features.pricing], ["AR 測量", ai.features.ar]].map(([l, k]) => `<tr><td>${l}</td><td>${esc(F[k] || k)}</td></tr>`))}
+      <p class="tiny muted" style="margin:0">SDK：${ai.sdk_installed ? "已安裝" : "未安裝"}・最近一次真實 AI 結果：${ai.last_real_ai_result ? fmtDateTime(ai.last_real_ai_result) : "尚無"}。
+        啟用方式：伺服器設定 <code>DX_AI_PROVIDER=claude</code> 與 <code>ANTHROPIC_API_KEY</code> 後重新啟動（API 依用量計費）。</p>
+      <div id="ai-verify-out" class="small"></div>`;
+    card.querySelector("#ai-verify")?.addEventListener("click", (e) => run(e.currentTarget, async () => {
+      const r = await post("/api/admin/ai/verify", {});
+      card.querySelector("#ai-verify-out").innerHTML = `<div class="notice ${r.ok ? "" : "warn"}">${r.ok ? "✅" : "⚠️"} ${esc(r.message)}</div>`;
+    }));
   },
 
   async dates(p, reload) {

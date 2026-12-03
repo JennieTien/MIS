@@ -3,9 +3,19 @@
 // 不支援時回傳 null，由頁面改用手動測量。絕不產生虛構的測量數值。
 
 export async function arSupported() {
+  return (await arDiagnose()).supported;
+}
+
+/** 檢查裝置支援情況並說明原因（實際查詢瀏覽器，不猜測）。 */
+export async function arDiagnose() {
+  if (!window.isSecureContext) return { supported: false, reason: "目前不是透過 HTTPS（或 localhost）開啟，瀏覽器不允許使用 AR 與相機。" };
+  if (!navigator.xr) return { supported: false, reason: "此瀏覽器沒有 WebXR 功能（iPhone Safari、多數電腦瀏覽器目前都不支援）。" };
   try {
-    return !!(navigator.xr && window.isSecureContext && (await navigator.xr.isSessionSupported("immersive-ar")));
-  } catch { return false; }
+    if (await navigator.xr.isSessionSupported("immersive-ar")) return { supported: true, reason: "此裝置支援 WebXR AR。" };
+    return { supported: false, reason: "此裝置不支援 AR 工作階段（需要 Android Chrome 並安裝 Google Play Services for AR）。" };
+  } catch (e) {
+    return { supported: false, reason: "無法確認 AR 支援：" + (e.message || e) };
+  }
 }
 
 const STEPS = [
@@ -14,8 +24,10 @@ const STEPS = [
   { key: "height", label: "高度", hint: "先點擊商品底部所在的地面／桌面，再點擊商品最高處的表面" },
 ];
 
-/** 開始 AR 測量。成功回傳 {length,width,height}（cm），使用者取消回傳 null。 */
-export async function measureWithAR() {
+/** 開始 AR 測量。keys 可指定只量部分邊（例如 ["height"]）。
+ *  成功回傳 {length?,width?,height?}（cm，為裝置實際 hit-test 量到的值），使用者取消回傳 null。 */
+export async function measureWithAR(keys = ["length", "width", "height"]) {
+  const steps = STEPS.filter((s) => keys.includes(s.key));
   const overlay = document.createElement("div");
   overlay.className = "ar-overlay";
   overlay.innerHTML = `<div class="hud"><strong id="ar-title">AR 測量</strong><div id="ar-hint" class="small"></div><div id="ar-val" class="small"></div></div>
@@ -40,8 +52,8 @@ export async function measureWithAR() {
     let step = 0, points = [], lastHit = null, done = false;
     const $ = (id) => overlay.querySelector(id);
     const update = () => {
-      const s = STEPS[step];
-      $("#ar-title").textContent = `AR 測量 ${step + 1}/3：${s.label}`;
+      const s = steps[step];
+      $("#ar-title").textContent = `AR 測量 ${step + 1}/${steps.length}：${s.label}`;
       $("#ar-hint").textContent = s.hint + (points.length ? "（已點第 1 點）" : "");
       $("#ar-val").textContent = Object.entries(result).map(([k, v]) => `${STEPS.find((x) => x.key === k).label} ${v} cm`).join("・");
     };
@@ -67,12 +79,12 @@ export async function measureWithAR() {
       points.push({ ...lastHit });
       if (points.length === 2) {
         const [a, b] = points;
-        const key = STEPS[step].key;
+        const key = steps[step].key;
         const meters = key === "height" ? Math.abs(b.y - a.y) : Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
         result[key] = Math.round(meters * 1000) / 10; // cm，小數一位
         points = [];
         step++;
-        if (step >= STEPS.length) { finish(result); return; }
+        if (step >= steps.length) { finish(result); return; }
       }
       update();
     });

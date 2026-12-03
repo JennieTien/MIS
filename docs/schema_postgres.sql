@@ -110,6 +110,8 @@ CREATE TABLE items (
 	id SERIAL NOT NULL, 
 	seller_id INTEGER NOT NULL, 
 	title VARCHAR(100) NOT NULL, 
+	brand VARCHAR(60) NOT NULL, 
+	model_number VARCHAR(60) NOT NULL, 
 	category_id INTEGER, 
 	listing_type VARCHAR(10) NOT NULL, 
 	price INTEGER NOT NULL, 

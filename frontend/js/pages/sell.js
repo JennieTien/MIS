@@ -1,7 +1,11 @@
 import { api, get, patch, post } from "../api.js";
 import { navigate } from "../app.js";
-import { arSupported, measureWithAR } from "../ar.js";
-import { DIMS_SOURCE, esc, icon, price, run, toast } from "../ui.js";
+import { arDiagnose, measureWithAR } from "../ar.js";
+import { cameraDiagnose, openSmartCamera } from "../camera.js";
+import { dimsSourceText, esc, icon, price, run, toast } from "../ui.js";
+
+const GRADE_TEXT = { like_new: "Like New 近全新", good: "Good 良好", fair: "Fair 使用痕跡明顯", poor: "Poor 磨損嚴重" };
+const CONF_TEXT = { high: "高", medium: "中", low: "低" };
 
 const STEP_NAMES = ["照片・AI 品管", "尺寸測量", "商品問答", "描述・確認刊登"];
 
@@ -9,7 +13,8 @@ export async function render(view, { id, query }) {
   view.className = "view narrow";
   if (!id) return renderTypePicker(view);
 
-  const [cats, ar] = await Promise.all([get("/api/categories"), arSupported()]);
+  const [cats, arInfo] = await Promise.all([get("/api/categories"), arDiagnose()]);
+  const ar = arInfo.supported;
   let item = await get(`/api/items/${id}`);
   if (item.status !== "draft") {
     view.innerHTML = `<div class="empty">${icon("box")}<h2>此商品已送出</h2><p>目前狀態：${esc(item.status_label)}</p><a class="btn" href="#/seller">查看我的上架</a></div>`;
@@ -17,6 +22,8 @@ export async function render(view, { id, query }) {
   }
   let step = Math.min(Math.max(parseInt(query.get("step") || "0", 10) || 0, 0), 3);
   let aiResult = null;
+  let pendingAnalyze = false;  // 智慧相機拍完後自動執行一次照片分析
+  const cam = cameraDiagnose();
   let copyInfo = item.description_source ? { provider: item.description_source } : null;
   const catById = (cid) => cats.find((c) => c.id === cid);
   const isElectric = () => !!catById(item.category_id ?? item.category?.id)?.is_electric;
@@ -45,11 +52,18 @@ export async function render(view, { id, query }) {
     const cid = item.category?.id ?? "";
     view.innerHTML = shell(`
       <div class="field"><label for="title">商品名稱</label><input id="title" class="input" maxlength="60" placeholder="例如：直立式電風扇" value="${esc(item.title)}"></div>
+      <div class="dims-grid" style="grid-template-columns:1fr 1fr">
+        <div class="field"><label for="brand">品牌（選填）</label><input id="brand" class="input" maxlength="60" placeholder="例如：大同" value="${esc(item.brand || "")}"></div>
+        <div class="field"><label for="model">型號（選填）</label><input id="model" class="input" maxlength="60" placeholder="機身銘牌上的型號" value="${esc(item.model_number || "")}"></div>
+      </div>
       <div class="field"><label for="cat">商品類別</label><select id="cat" class="select"><option value="">請選擇</option>
         ${cats.map((c) => `<option value="${c.id}" ${c.id === cid ? "selected" : ""}>${esc(c.name)}${c.is_electric ? "（電器）" : ""}</option>`).join("")}</select></div>
 
       <div>
         <div class="label">商品外觀照片（至少 1 張，最多 8 張）</div>
+        ${cam.supported ? `<button type="button" class="btn block" id="smartcam" style="margin-bottom:8px" ${photos.length >= 8 ? "disabled" : ""}>${icon("camera").replace("<svg", '<svg style="width:18px;height:18px;vertical-align:-3px"')} 智慧相機拍攝</button>
+          <p class="tiny muted" style="margin:0 0 8px">依序引導拍正面、側面、${isElectric() ? "銘牌" : "背面"}與瑕疵處，並即時檢查光線、清晰度與穩定度（畫質檢查，不判斷新舊）。</p>`
+          : `<p class="tiny muted" style="margin:0 0 8px">無法使用智慧相機：${esc(cam.reason)}請改用下方上傳。</p>`}
         <label class="upload-zone" for="ph">
           <div>${icon("camera")}<div class="small">正面、側面、瑕疵處各拍一張最清楚</div><span class="pill">Upload product pic...</span></div>
         </label>
@@ -68,7 +82,7 @@ export async function render(view, { id, query }) {
       <div class="ai-box">
         <div class="row between"><strong>${icon("spark").replace("<svg", '<svg style="width:18px;height:18px;vertical-align:-3px;color:var(--primary)"')} AI 智慧品管</strong>
           <button class="btn soft sm" id="ai" ${photos.length ? "" : "disabled"}>分析照片</button></div>
-        <div id="ai-out" class="small" style="margin-top:8px">${aiResult ? aiHTML(aiResult) : '<span class="muted">上傳照片後可分析外觀瑕疵、商品類型與照片品質。AI 建議僅供參考，最終由工作人員人工品管。</span>'}</div>
+        <div id="ai-out" class="small" style="margin-top:8px">${aiResult ? aiHTML(aiResult) : '<span class="muted">上傳照片後可辨識商品類型、品牌型號、外觀評級與照片品質。AI 建議僅供參考，可逐項套用或修改，最終由工作人員人工品管。</span>'}</div>
       </div>
 
       <div class="field"><label>外觀新舊程度（賣家自評）</label><div class="stars input-stars" id="cond">
@@ -79,7 +93,8 @@ export async function render(view, { id, query }) {
     bindCommon();
     let cond = item.seller_condition;
     const $ = (s) => view.querySelector(s);
-    const persistText = () => save({ title: $("#title").value.trim(), category_id: $("#cat").value ? +$("#cat").value : null,
+    const persistText = () => save({ title: $("#title").value.trim(), brand: $("#brand").value.trim(), model_number: $("#model").value.trim(),
+      category_id: $("#cat").value ? +$("#cat").value : null,
       seller_condition: cond ?? null, defects_note: $("#defects").value.trim() });
 
     $("#cat").addEventListener("change", () => {
@@ -105,6 +120,18 @@ export async function render(view, { id, query }) {
       await upload([...e.target.files], "photo");
       draw();
     });
+    $("#smartcam")?.addEventListener("click", (e) => run(e.currentTarget, async () => {
+      await persistText();
+      const left = 8 - (item.photos || []).filter((p) => p.kind === "photo").length;
+      let shots;
+      try { shots = await openSmartCamera({ isElectric: !!catById(+$("#cat").value)?.is_electric, maxShots: left }); }
+      catch (err) { toast(`${err.message}，請改用一般上傳`, true); return; }
+      if (!shots.length) return;
+      toast(`上傳 ${shots.length} 張照片中…`);
+      await upload(shots.map((x) => x.file), "photo");
+      pendingAnalyze = true;
+      draw();
+    }));
     $("#vd").addEventListener("change", async (e) => {
       toast("影片上傳中…");
       await persistText();
@@ -125,12 +152,26 @@ export async function render(view, { id, query }) {
       bindAI();
     }));
     function bindAI() {
-      $("#ai-cat")?.addEventListener("click", () => { $("#cat").value = aiResult.category_id; $("#cat").dispatchEvent(new Event("change")); toast("已套用 AI 建議類別"); });
-      $("#ai-cond")?.addEventListener("click", () => { $("#cond").querySelector(`[data-n="${aiResult.condition_suggestion}"]`).click(); toast("已套用建議，仍可修改"); });
-      $("#ai-def")?.addEventListener("click", () => { $("#defects").value = aiResult.defects.join("、"); });
-      $("#ai-donate")?.addEventListener("click", () => run(null, async () => { await save({ listing_type: "donate" }); toast("已改為免費捐贈"); draw(); }));
+      const r = aiResult;
+      if (!r) return;
+      const setVal = (sel, v, msg) => { $(sel).value = v; toast(msg || "已套用 AI 建議，仍可修改"); };
+      const actions = {
+        "ai-title": () => setVal("#title", r.product_name),
+        "ai-brand": () => setVal("#brand", r.brand),
+        "ai-model": () => setVal("#model", r.model_number),
+        "ai-cat": () => { $("#cat").value = r.category_id; $("#cat").dispatchEvent(new Event("change")); toast("已套用 AI 建議類別，仍可修改"); },
+        "ai-cond": () => { $("#cond").querySelector(`[data-n="${r.condition_suggestion}"]`).click(); toast("已套用外觀建議，仍可修改星數"); },
+        "ai-def": () => setVal("#defects", r.defects.join("、"), "已加入瑕疵說明，可再編輯"),
+      };
+      Object.entries(actions).forEach(([id, fn]) => $(`#${id}`)?.addEventListener("click", fn));
+      $("#ai-all")?.addEventListener("click", () => {
+        Object.keys(actions).forEach((id) => { if ($(`#${id}`)) actions[id](); });
+        toast("已套用全部 AI 建議，請逐項確認");
+      });
+      $("#ai-donate")?.addEventListener("click", () => run(null, async () => { await persistText(); await save({ listing_type: "donate" }); toast("已改為免費捐贈"); draw(); }));
     }
     bindAI();
+    if (pendingAnalyze) { pendingAnalyze = false; $("#ai").click(); }
     $("#next").addEventListener("click", (e) => run(e.currentTarget, async () => {
       await persistText();
       if (!item.title) throw new Error("請輸入商品名稱");
@@ -144,55 +185,101 @@ export async function render(view, { id, query }) {
   function aiHTML(r) {
     const cat = r.category_guess ? cats.find((c) => c.slug === r.category_guess) : null;
     const issues = (r.photo_checks || []).flatMap((c) => c.issues.map((i) => `${c.file.slice(0, 8)}…：${i}`));
+    const btn = (id, t = "套用") => `<button class="btn ghost sm" id="${id}">${t}</button>`;
+    const recog = [
+      r.product_name ? `<li>建議名稱：${esc(r.product_name)} ${btn("ai-title")}</li>` : "",
+      cat ? `<li>建議類別：${esc(cat.name)}${r.detected_type ? `（${esc(r.detected_type)}）` : ""} ${r.category_id ? btn("ai-cat") : ""}</li>`
+        : r.detected_type ? `<li>辨識類型：${esc(r.detected_type)}</li>` : "",
+      r.brand ? `<li>品牌：${esc(r.brand)} ${btn("ai-brand")}</li>` : "",
+      r.model_number ? `<li>型號：${esc(r.model_number)} ${btn("ai-model")}</li>` : "",
+    ].join("");
+    const cond = [
+      r.condition_grade ? `<li>外觀評級：<strong>${GRADE_TEXT[r.condition_grade]}</strong>${r.condition_notes ? `（${esc(r.condition_notes)}）` : ""} ${btn("ai-cond", `套用為 ${r.condition_suggestion} 星`)}</li>` : "",
+      r.defects?.length ? `<li>可見瑕疵：${r.defects.map(esc).join("、")} ${btn("ai-def", "加入說明")}</li>` : "",
+    ].join("");
+    const any = recog || cond;
     return `
-      ${r.is_demo ? `<div class="notice demo" style="margin-bottom:8px"><strong>Demo・非 AI 判讀</strong>：${esc(r.notes[0] || "")}</div>` : `<span class="badge info">AI 建議（${esc(r.provider)}）</span>`}
-      <ul>
-        ${r.detected_type ? `<li>辨識類型：${esc(r.detected_type)}</li>` : ""}
-        ${cat ? `<li>建議類別：${esc(cat.name)} <button class="btn ghost sm" id="ai-cat">套用</button></li>` : ""}
-        ${r.condition_suggestion ? `<li>建議外觀新舊：${r.condition_suggestion}/5 ${r.condition_notes ? `（${esc(r.condition_notes)}）` : ""} <button class="btn ghost sm" id="ai-cond">套用</button></li>` : ""}
-        ${r.defects?.length ? `<li>可見瑕疵：${r.defects.map(esc).join("、")} <button class="btn ghost sm" id="ai-def">加入說明</button></li>` : ""}
-        ${issues.length ? issues.map((i) => `<li>照片品質：${esc(i)}</li>`).join("") : "<li>照片品質檢查：解析度、亮度、清晰度皆正常</li>"}
-      </ul>
-      ${r.recommend_donation ? `<div class="notice warn" style="margin-top:8px">外觀狀況可能不適合出售，建議改為免費捐贈或環保回收。<button class="btn ghost sm" id="ai-donate">改為捐贈</button></div>` : ""}
+      ${r.is_demo ? `<div class="notice demo" style="margin-bottom:8px"><strong>Demo・非 AI 判讀</strong>：${esc(r.notes[0] || "")}</div>`
+        : `<div class="row between"><span class="badge info">AI 建議（${esc(r.provider)}）${r.recognition_confidence ? `・辨識把握度${CONF_TEXT[r.recognition_confidence]}` : ""}</span>${any ? btn("ai-all", "全部套用") : ""}</div>`}
+      ${recog ? `<div class="label" style="margin-top:8px">商品辨識</div><ul>${recog}</ul>` : ""}
+      ${cond ? `<div class="label" style="margin-top:8px">外觀評估</div><ul>${cond}</ul>` : ""}
+      ${!r.is_demo && !any ? '<p class="muted">AI 無法從照片辨識商品或判斷外觀，請手動填寫，或依下方建議補拍。</p>' : ""}
+      <div class="label" style="margin-top:8px">照片品質（實際計算）</div>
+      <ul>${issues.length ? issues.map((i) => `<li>${esc(i)}</li>`).join("") : "<li>解析度、亮度、清晰度皆正常</li>"}</ul>
+      ${r.retake_suggestions?.length ? `<div class="label" style="margin-top:8px">補拍建議</div><ul>${r.retake_suggestions.map((i) => `<li>${esc(i)}</li>`).join("")}</ul>` : ""}
+      ${r.recommend_donation ? `<div class="notice warn" style="margin-top:8px">AI 評估外觀為 Poor，可能不適合出售，建議改為免費捐贈或環保回收（最後仍由工作人員判定）。<button class="btn ghost sm" id="ai-donate">改為捐贈</button></div>` : ""}
       <p class="tiny muted" style="margin:8px 0 0">AI 不會從照片判定電器功能；功能以入庫時工作人員實際測試為準。${r.is_demo ? "" : esc(r.notes[0] || "")}</p>`;
   }
 
-  // ---------- Step 2：AR 尺寸 ----------
+  // ---------- Step 2：AR 尺寸（不支援時手動測量） ----------
   function step2() {
     const d = item.dims;
+    const KEYS = ["length", "width", "height"];
+    const ZH = { length: "長", width: "寬", height: "高" };
     view.innerHTML = shell(`
       ${ar ? `<div class="card flat stack">
-          <div class="row">${icon("ruler").replace("<svg", '<svg style="width:28px;height:28px;color:var(--primary)"')}<div><strong>AR 智慧測量</strong><div class="small muted">用手機相機點擊商品兩端，自動估算長、寬、高。量完仍可手動修正。</div></div></div>
-          <button class="btn block" id="ar">開始 AR 測量</button></div>`
-        : `<div class="notice">此裝置或瀏覽器不支援 AR 測量（需 Android Chrome + ARCore，並透過 HTTPS 開啟）。請使用捲尺手動測量，或留空由工作人員入庫時實測。</div>`}
+          <div class="row">${icon("ruler").replace("<svg", '<svg style="width:28px;height:28px;color:var(--primary)"')}<div><strong>AR 智慧測量</strong><div class="small muted">用手機相機點擊商品兩端估算長、寬、高。AR 為估算值，量完可手動修正，入庫時工作人員會再實測。</div></div></div>
+          <button class="btn block" id="ar">開始 AR 測量（長→寬→高）</button>
+          <div class="row" style="gap:6px">${KEYS.map((k) => `<button class="btn ghost sm" data-ar="${k}">只重量${ZH[k]}</button>`).join("")}</div></div>`
+        : `<div class="notice"><strong>此裝置無法使用 AR 測量，請改用手動測量。</strong><div class="small" style="margin-top:4px">原因：${esc(arInfo.reason)}</div>
+            <div class="small muted" style="margin-top:4px">請用捲尺測量後填入下方欄位，或留空由工作人員入庫時實測。</div></div>`}
       <div>
         <div class="label">商品規格（cm）</div>
         <div class="dims-grid">
-          ${["length", "width", "height"].map((k) => `<div class="field"><label for="d-${k}" class="small">${{ length: "長", width: "寬", height: "高" }[k]}</label>
+          ${KEYS.map((k) => `<div class="field"><label for="d-${k}" class="small">${ZH[k]}</label>
             <div class="input-suffix"><input id="d-${k}" class="input" type="number" inputmode="decimal" min="1" max="500" step="0.5" value="${d[k] ?? ""}"><span>cm</span></div></div>`).join("")}
         </div>
-        <p class="tiny muted" id="dsrc" style="margin-top:6px">${d.source ? `目前數值來源：${DIMS_SOURCE[d.source]}` : "尚未填寫尺寸。可留空，工作人員入庫時會實際測量。"}</p>
+        <p class="tiny muted" id="dsrc" style="margin-top:6px"></p>
       </div>
-      <details class="small"><summary>手動測量小提醒</summary>
+      <details class="small" ${ar ? "" : "open"}><summary>手動測量方式</summary>
         <ul class="muted"><li>長：商品最長的水平邊</li><li>寬：與長垂直的水平邊</li><li>高：從地面量到最高點</li><li>四捨五入到 0.5 公分即可</li></ul></details>
     `);
     bindCommon();
-    let source = d.source;
     const $ = (s) => view.querySelector(s);
-    ["length", "width", "height"].forEach((k) => $(`#d-${k}`).addEventListener("input", () => { source = "manual"; $("#dsrc").textContent = "目前數值來源：賣家手動測量"; }));
-    $("#ar")?.addEventListener("click", (e) => run(e.currentTarget, async () => {
-      const r = await measureWithAR();
-      if (!r) { toast("已取消 AR 測量"); return; }
-      ["length", "width", "height"].forEach((k) => ($(`#d-${k}`).value = r[k]));
-      source = "ar";
-      $("#dsrc").textContent = "目前數值來源：AR 測量（可手動修正）";
-      toast("AR 測量完成，請確認數值");
+    // 目前已存的 AR 數值（用來判斷之後是否被手動修改）
+    let arVals = d.source === "ar" ? { length: d.length, width: d.width, height: d.height } : null;
+    let source = d.source;
+    const current = () => Object.fromEntries(KEYS.map((k) => [k, $(`#d-${k}`).value.trim()]));
+    const showSrc = () => {
+      const v = current();
+      const dd = { length: +v.length, width: +v.width, height: +v.height, source };
+      $("#dsrc").textContent = source && v.length ? `目前數值來源：${dimsSourceText(dd)}` : "尚未填寫尺寸。可留空，工作人員入庫時會實際測量。";
+    };
+    showSrc();
+    KEYS.forEach((k) => $(`#d-${k}`).addEventListener("input", () => {
+      source = arVals ? (KEYS.every((x) => +$(`#d-${x}`).value === arVals[x]) ? "ar" : "ar_edited") : "manual";
+      showSrc();
     }));
+    const doAR = async (keys) => {
+      const r = await measureWithAR(keys);
+      if (!r) { toast("已取消 AR 測量"); return; }
+      const merged = { ...current() };
+      keys.forEach((k) => (merged[k] = r[k]));
+      if (KEYS.some((k) => !(+merged[k] > 0))) {  // 只量了部分邊、其他邊還沒有值
+        keys.forEach((k) => ($(`#d-${k}`).value = r[k]));
+        source = "ar_edited";
+        showSrc();
+        toast("已量測，請補齊其他邊");
+        return;
+      }
+      if (KEYS.some((k) => +merged[k] > 500)) throw new Error("AR 量測結果超過 500 cm，可能點錯位置，請重新量測");
+      item = await post(`/api/seller/items/${item.id}/ar-measurement`, {
+        length_cm: +merged.length, width_cm: +merged.width, height_cm: +merged.height, device: navigator.userAgent.slice(0, 200) });
+      KEYS.forEach((k) => ($(`#d-${k}`).value = item.dims[k]));
+      arVals = { length: item.dims.length, width: item.dims.width, height: item.dims.height };
+      source = "ar";
+      showSrc();
+      toast("AR 測量完成，請確認數值，可直接修改");
+    };
+    $("#ar")?.addEventListener("click", (e) => run(e.currentTarget, () => doAR(KEYS)));
+    view.querySelectorAll("[data-ar]").forEach((b) => b.addEventListener("click", () => run(b, () => doAR([b.dataset.ar]))));
     $("#next").addEventListener("click", (e) => run(e.currentTarget, async () => {
-      const vals = ["length", "width", "height"].map((k) => $(`#d-${k}`).value.trim());
+      const vals = KEYS.map((k) => $(`#d-${k}`).value.trim());
       const filled = vals.filter(Boolean).length;
       if (filled && filled < 3) throw new Error("請完整填寫長、寬、高，或全部留空");
-      if (filled) await save({ length_cm: +vals[0], width_cm: +vals[1], height_cm: +vals[2], dims_source: source === "ar" ? "ar" : "manual" });
+      if (filled && vals.some((v) => !(+v > 0 && +v <= 500))) throw new Error("尺寸需介於 0–500 cm");
+      const unchanged = filled && KEYS.every((k, i) => +vals[i] === item.dims[k]) && source === item.dims.source;
+      if (filled && !unchanged) await save({ length_cm: +vals[0], width_cm: +vals[1], height_cm: +vals[2], dims_source: source || "manual" });
       go(2);
     }));
   }
@@ -230,9 +317,14 @@ export async function render(view, { id, query }) {
       if (g.dataset.q === "listing_type") $("#price-block").classList.toggle("hidden", v === "donate");
     })));
     $("#sug").addEventListener("click", (e) => run(e.currentTarget, async () => {
-      const r = await get(`/api/seller/price-suggestion?category_id=${item.category.id}`);
-      $("#sug-out").innerHTML = r.price ? `建議 NT$ ${r.price}（${esc(r.basis)}） <a href="#" id="use-sug">使用此價格</a>` : esc(r.basis);
-      $("#use-sug")?.addEventListener("click", (ev) => { ev.preventDefault(); $("#price").value = r.price; });
+      if (ans.usage_period && ans.usage_period !== item.usage_period) await save({ usage_period: ans.usage_period });
+      const r = await get(`/api/seller/price-suggestion?item_id=${item.id}`);
+      $("#sug-out").innerHTML = r.price
+        ? `<div class="notice" style="margin-top:4px"><strong>建議 NT$ ${r.price}</strong>（合理範圍 NT$ ${r.low}–${r.high}） <a href="#" id="use-sug">使用此價格</a>
+            <ul style="margin:6px 0 0;padding-left:18px">${r.steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+            <div class="tiny muted" style="margin-top:4px">${esc(r.disclaimer)}</div></div>`
+        : `<div class="notice" style="margin-top:4px">${esc(r.basis)}，請自行訂價。</div>`;
+      $("#use-sug")?.addEventListener("click", (ev) => { ev.preventDefault(); $("#price").value = r.price; toast("已填入建議價，可自行修改"); });
     }));
     $("#next").addEventListener("click", (e) => run(e.currentTarget, async () => {
       if (!ans.usage_period) throw new Error("請選擇使用時間");
@@ -253,8 +345,8 @@ export async function render(view, { id, query }) {
 
   // ---------- Step 4：描述與確認 ----------
   function step4() {
-    const label = (p) => p === "template" ? "依您的選擇自動組合（範本生成，非 AI）"
-      : p === "manual" ? "手動撰寫" : p ? `AI 生成草稿（${p}），請確認內容正確` : "";
+    const label = (p) => p === "template" ? "Demo・範本組合（非 AI）：依您的問答自動組合，可直接修改"
+      : p === "manual" ? "手動撰寫" : p ? `AI 生成草稿（${p}），只使用您提供的資訊；請確認內容正確，可直接修改` : "";
     view.innerHTML = shell(`
       <div class="lrow" style="box-shadow:none;border:1px solid var(--line)">
         <div class="pic">${item.photos?.[0] ? `<img src="${esc(item.photos.find((p) => p.kind === "photo")?.url || "")}" alt="">` : icon("box")}</div>
@@ -272,7 +364,10 @@ export async function render(view, { id, query }) {
     `, "Confirm upload 確認刊登");
     bindCommon();
     const $ = (s) => view.querySelector(s);
-    $("#desc").addEventListener("input", () => { $("#cnt").textContent = `${$("#desc").value.length}/300`; });
+    $("#desc").addEventListener("input", () => {
+      $("#cnt").textContent = `${$("#desc").value.length}/300`;
+      if (copyInfo?.provider && copyInfo.provider !== "manual") { copyInfo = { provider: "manual" }; $("#src").textContent = "已手動修改（生成內容僅為草稿）"; }
+    });
     const gen = async () => {
       const r = await post(`/api/seller/items/${item.id}/ai/describe`);
       item = r.item;

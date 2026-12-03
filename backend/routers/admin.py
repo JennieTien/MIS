@@ -13,7 +13,7 @@ from ..database import get_db
 from ..models import (AuditLog, Category, DropoffAppointment, DropoffSlot, Inspection, Item, ItemStatus as S,
                       MockPayment, Notification, OpenDaySlot, Reservation, ResStatus, StorageSlot, User, ReminderLog)
 from ..serializers import (dropoff_slot_out, dt, inspection_out, item_out, openday_slot_out, reservation_out, slot_out)
-from ..services import dropoffs as dropoff_svc, reservations as res_svc
+from ..services import ai_status, dropoffs as dropoff_svc, reservations as res_svc
 from ..services.reminders import run_reminders
 from ..settings_store import SETTING_SPECS, all_settings, set_setting
 
@@ -467,6 +467,16 @@ def notify(body: NotifyBody, user: User = Depends(admin_only), db: Session = Dep
     db.add(Notification(user_id=target.id if target else None, title=body.title, body=body.body))
     db.commit()
     return {"ok": True}
+
+
+@router.get("/ai/status")
+def get_ai_status(user: User = Depends(admin_only), db: Session = Depends(get_db)):
+    return ai_status.status(db)
+
+
+@router.post("/ai/verify")
+def verify_ai(user: User = Depends(admin_only)):
+    return ai_status.verify()
 
 
 @router.get("/reminders")

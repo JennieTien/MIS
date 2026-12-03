@@ -80,7 +80,21 @@ export const gradeBadge = (g) => (g ? `<span class="badge info">${esc(GRADE_EN[g
 export const USAGE = { lt1: "一年內", "1to2": "1–2 年", gt2: "2 年以上" };
 export const ACCESSORIES = { full: "完整", partial: "部分", none: "無" };
 export const FUNC_STATUS = { normal: "正常", partial: "部分異常", not_tested: "尚未測試" };
-export const DIMS_SOURCE = { ar: "AR 測量", manual: "賣家手動測量", staff: "工作人員實測" };
+export const DIMS_SOURCE = { ar: "AR 測量", ar_edited: "AR 測量後手動修正", manual: "賣家手動測量", staff: "工作人員實測" };
+
+// 尺寸可信度：依量測方式的固定規則（不是演算法算出的機率）。AR 量到小於 10 cm 的邊，相對誤差較大。
+export function dimsConfidence(d) {
+  if (!d?.source || !d.length) return null;
+  if (d.source === "staff") return { level: "高", note: "工作人員入庫時以捲尺實測" };
+  if (d.source === "manual" || d.source === "ar_edited") return { level: "中", note: "賣家自行測量，入庫時由工作人員複核" };
+  const small = [d.length, d.width, d.height].some((v) => v < 10);
+  return small ? { level: "低", note: "AR 估算，小於 10 cm 的邊誤差相對較大，入庫時由工作人員複核" }
+    : { level: "中", note: "AR 估算，誤差約數公分，入庫時由工作人員複核" };
+}
+export const dimsSourceText = (d) => {
+  const c = dimsConfidence(d);
+  return d?.source ? `${DIMS_SOURCE[d.source] || d.source}${c ? `・可信度${c.level}（${c.note}）` : ""}` : "";
+};
 
 export const price = (it) => (it.listing_type === "donate" ? "FREE" : `NT$ ${Number(it.price).toLocaleString()}`);
 export function dims(d) {

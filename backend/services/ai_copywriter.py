@@ -1,6 +1,6 @@
 """商品描述生成：可替換的服務介面。
 
-TemplateCopywriter（預設）：依賣家的按鈕式問答「組合」文字，不新增任何未提供的資訊。
+TemplateCopywriter（預設，Demo）：不是 AI，只依賣家的按鈕式問答「組合」文字，不新增任何未提供的資訊。
 ClaudeCopywriter（DX_AI_PROVIDER=claude）：在同樣的事實範圍內潤飾文字，禁止新增功能或規格。
 兩者都只產生草稿，賣家必須編輯／確認後才能送出刊登。
 """
@@ -38,6 +38,10 @@ def collect_facts(f: dict) -> list[str]:
         out.append(f"商品：{f['title']}")
     if f.get("category"):
         out.append(f"類別：{f['category']}")
+    if f.get("brand"):
+        out.append(f"品牌：{f['brand']}")
+    if f.get("model_number"):
+        out.append(f"型號：{f['model_number']}")
     if f.get("usage_period") in USAGE:
         out.append(USAGE[f["usage_period"]])
     if f.get("seller_condition") in CONDITION:
@@ -63,6 +67,9 @@ class TemplateCopywriter:
         facts = collect_facts(f)
         parts = []
         head = f.get("title") or "此商品"
+        maker = " ".join(x for x in (f.get("brand"), f.get("model_number")) if x)
+        if maker:
+            head += f"（{maker}）"
         if f.get("usage_period") in USAGE:
             parts.append(f"{head}，{USAGE[f['usage_period']]}。")
         else:
@@ -86,7 +93,7 @@ class TemplateCopywriter:
             parts.append("尺寸約 {:g}×{:g}×{:g} cm。".format(*dims))
         if f.get("listing_type") == "donate":
             parts.append("免費捐贈給需要的同學。")
-        return CopyResult(provider=self.name, is_demo=False, text="".join(parts), facts=facts)
+        return CopyResult(provider=self.name, is_demo=True, text="".join(parts), facts=facts)
 
 
 class ClaudeCopywriter:

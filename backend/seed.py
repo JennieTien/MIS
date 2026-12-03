@@ -50,7 +50,7 @@ DEMO_USERS = [
 
 def migrate(db: Session) -> None:
     """為既有資料庫補上新欄位（create_all 只會建立新資料表，不會修改舊表）。"""
-    cols = {c["name"] for c in inspect(engine).get_columns("categories")}
+    cols = {c["name"] for c in inspect(db.connection()).get_columns("categories")}
     if "section" not in cols:
         db.execute(text("ALTER TABLE categories ADD COLUMN section VARCHAR(20) NOT NULL DEFAULT 'daily'"))
         by_slug = {c.slug: c for c in db.scalars(select(Category))}
@@ -61,6 +61,11 @@ def migrate(db: Session) -> None:
                     by_slug[slug].sort = len(CATEGORIES) - 1  # 「其他」排在最後
             else:  # 只在這次升級時補上規格要求的新類別；之後由 Admin 管理
                 db.add(Category(name=name, slug=slug, is_electric=elec, reference_price=ref, section=section, sort=i))
+    # Phase 3：商品品牌／型號（賣家填寫，可套用 AI 辨識建議）
+    item_cols = {c["name"] for c in inspect(db.connection()).get_columns("items")}
+    for col in ("brand", "model_number"):
+        if col not in item_cols:
+            db.execute(text(f"ALTER TABLE items ADD COLUMN {col} VARCHAR(60) NOT NULL DEFAULT ''"))
     # 修正改名時留下的重複字樣（只有仍是舊預設值時才改，不覆蓋 Admin 自訂的名稱）
     if get_setting(db, "open_day_name") in ("NCCU NCCU Dorm Market Open Day", "NCCU 宿續 Open Day"):
         set_setting(db, "open_day_name", DEFAULT_SETTINGS["open_day_name"])

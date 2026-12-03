@@ -1,8 +1,10 @@
+import json
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .auth import has_role
-from .models import (DropoffAppointment, Inspection, Item, OpenDaySlot, Reservation, ResStatus, StorageSlot, User)
+from .models import (AIAnalysis, DropoffAppointment, Inspection, Item, OpenDaySlot, Reservation, ResStatus, StorageSlot, User)
 from .services import qr
 from .settings_store import get_setting
 from .state_machine import STATUS_LABELS
@@ -52,8 +54,11 @@ def item_out(db: Session, item: Item, viewer: User | None = None, detail: bool =
         "is_owner": bool(viewer and viewer.id == item.seller_id),
         "created_at": dt(item.created_at), "stored_at": dt(item.stored_at),
     }
+    if viewer and has_role(viewer, "staff") and item.status == "pending_inspection":
+        d["ai_reference"] = ai_reference(db, item)
     if detail:
         d.update({
+            "brand": item.brand, "model_number": item.model_number,
             "photos": photos, "description": item.description, "description_source": item.description_source,
             "description_confirmed": item.description_confirmed,
             "usage_period": item.usage_period, "has_manual": item.has_manual, "accessories": item.accessories,
@@ -64,6 +69,22 @@ def item_out(db: Session, item: Item, viewer: User | None = None, detail: bool =
         if ins and (full or ins.result == "pass"):
             d["inspection"] = inspection_out(ins, include_notes=bool(viewer and (viewer.id == item.seller_id or has_role(viewer, "staff"))))
     return d
+
+
+def ai_reference(db: Session, item: Item) -> dict:
+    """給工作人員品管時參考：賣家最後一次 AI 分析與 AR 原始量測值（皆非最終結果）。"""
+    out = {"vision": None, "ar": None}
+    for kind in ("vision", "ar"):
+        a = db.scalar(select(AIAnalysis).where(AIAnalysis.item_id == item.id, AIAnalysis.kind == kind)
+                      .order_by(AIAnalysis.id.desc()))
+        if not a:
+            continue
+        data = json.loads(a.result_json)
+        if kind == "vision":
+            data = {k: data.get(k) for k in ("product_name", "brand", "model_number", "condition_grade",
+                                             "defects", "recommend_donation")}
+        out[kind] = {"provider": a.provider, "is_demo": a.is_demo, "created_at": dt(a.created_at), **data}
+    return out
 
 
 def inspection_out(ins: Inspection, include_notes: bool = True) -> dict:

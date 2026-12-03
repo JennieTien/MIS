@@ -11,4 +11,5 @@ psycopg[binary]>=3.1
 anthropic
 # 測試
 pytest
+quickjs  # 測試前端畫質檢查程式（tests/test_camera_quality.py）
 httpx

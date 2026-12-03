@@ -81,6 +81,21 @@ export async function render(view) {
       <p class="small" style="margin:0">${esc(it.description)}</p>`;
   }
 
+  function aiRefHTML(ref) {
+    if (!ref || (!ref.vision && !ref.ar)) return "";
+    const v = ref.vision, a = ref.ar;
+    const G = { like_new: "Like New", good: "Good", fair: "Fair", poor: "Poor" };
+    const rows = [];
+    if (v && v.is_demo) rows.push("賣家執行的是 Demo 照片檢查，沒有 AI 外觀判讀");
+    if (v && !v.is_demo) {
+      if (v.product_name || v.brand || v.model_number) rows.push(`辨識：${esc([v.product_name, v.brand, v.model_number].filter(Boolean).join("・"))}`);
+      if (v.condition_grade) rows.push(`AI 外觀評級：${G[v.condition_grade]}${v.recommend_donation ? "（建議捐贈）" : ""}`);
+      if (v.defects?.length) rows.push(`AI 標示瑕疵：${esc(v.defects.join("、"))}`);
+    }
+    if (a) rows.push(`AR 原始量測：${a.length_cm}×${a.width_cm}×${a.height_cm} cm`);
+    return `<details class="small"><summary>賣家 AI／AR 參考（僅供參考，請以實物為準）</summary><ul class="muted">${rows.map((r) => `<li>${r}</li>`).join("")}</ul></details>`;
+  }
+
   async function inspectionForm(box, it) {
     const zone = it.planned_location?.zone;
     const slots = (await get(`/api/staff/storage-slots${zone ? `?zone=${encodeURIComponent(zone)}` : ""}`))
@@ -90,6 +105,7 @@ export async function render(view) {
     box.innerHTML = `
       <div class="card stack" style="margin-top:12px">
         <div class="card-title">人工品管紀錄</div>
+        ${aiRefHTML(it.ai_reference)}
         <label class="row small"><input type="checkbox" id="pm" checked> 實物與賣家照片相符</label>
         <div><div class="label">實際尺寸（cm）</div><div class="dims-grid">
           ${["length", "width", "height"].map((k) => `<div class="input-suffix"><input class="input" id="i-${k}" type="number" step="0.5" min="1" value="${d[k] ?? ""}" placeholder="${{ length: "長", width: "寬", height: "高" }[k]}"><span>cm</span></div>`).join("")}</div></div>
