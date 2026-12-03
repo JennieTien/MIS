@@ -46,6 +46,17 @@ for r in (auth_routes.router, public.router, seller.router, buyer.router, staff.
     app.include_router(r)
 
 
+@app.middleware("http")
+async def frontend_no_stale_cache(request, call_next):
+    """前端 HTML/JS/CSS 每次都向伺服器確認版本（有 ETag，沒改時回 304），
+    避免瀏覽器沿用舊版模組，造成更新後新頁面打不開。"""
+    response = await call_next(request)
+    path = request.url.path
+    if not path.startswith(("/api/", "/uploads/")):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 @app.get("/api/health")
 def health():
     return {"ok": True, "dev_mode": DEV_MODE, "ai_provider": AI_PROVIDER}

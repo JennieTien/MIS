@@ -7,7 +7,7 @@ from ..auth import require_role
 from ..database import get_db
 from ..models import OpenDaySlot, Reservation, ResStatus, User
 from ..serializers import reservation_out
-from ..services import reservations as svc
+from ..services import dropoffs as dropoff_svc, payments, reservations as svc
 from ..settings_store import reservation_limit
 
 router = APIRouter(prefix="/api/buyer", tags=["buyer"])
@@ -64,12 +64,25 @@ def choose_slot(rid: int, body: SlotBody, user: User = Depends(buyer_only), db: 
     slot = db.scalar(select(OpenDaySlot).where(OpenDaySlot.id == body.slot_id).with_for_update())
     if not slot:
         raise HTTPException(404, "時段不存在")
+    if dropoff_svc.slot_ended(slot):
+        raise HTTPException(400, "此時段已結束，請選擇其他時段")
     if r.pickup_slot_id != slot.id:
         booked = db.scalar(select(func.count()).select_from(Reservation).where(
             Reservation.pickup_slot_id == slot.id, Reservation.status.in_(ResStatus.OPEN))) or 0
         if booked >= slot.capacity:
             raise HTTPException(409, "此時段已額滿")
     r.pickup_slot_id = slot.id
+    db.commit()
+    return reservation_out(db, r, user, with_qr=True)
+
+
+@router.post("/reservations/{rid}/mock-pay")
+def mock_pay(rid: int, user: User = Depends(buyer_only), db: Session = Depends(get_db)):
+    """模擬付款：只建立模擬紀錄，不會實際扣款，也不會改變訂單或商品狀態。"""
+    r = own_res(db, rid, user)
+    if r.status != ResStatus.ACTIVE:
+        raise HTTPException(409, "只有待取貨的訂單可以付款")
+    payments.create(db, r, user, "online_mock")
     db.commit()
     return reservation_out(db, r, user, with_qr=True)
 

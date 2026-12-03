@@ -13,7 +13,7 @@ from ..database import get_db
 from ..models import (AuditLog, Category, DropoffAppointment, DropoffSlot, Inspection, Item, ItemStatus as S,
                       MockPayment, Notification, OpenDaySlot, Reservation, ResStatus, StorageSlot, User, ReminderLog)
 from ..serializers import (dropoff_slot_out, dt, inspection_out, item_out, openday_slot_out, reservation_out, slot_out)
-from ..services import ai_status, dropoffs as dropoff_svc, reservations as res_svc
+from ..services import ai_status, dropoffs as dropoff_svc, payments as pay_svc, reservations as res_svc
 from ..services.reminders import run_reminders
 from ..settings_store import SETTING_SPECS, all_settings, set_setting
 
@@ -63,7 +63,8 @@ def stats(user: User = Depends(admin_only), db: Session = Depends(get_db)):
     items = dict(db.execute(select(Item.status, func.count()).group_by(Item.status)).all())
     res = dict(db.execute(select(Reservation.status, func.count()).group_by(Reservation.status)).all())
     users = db.scalar(select(func.count()).select_from(User))
-    mock_total = db.scalar(select(func.coalesce(func.sum(MockPayment.amount), 0)))
+    mock_total = db.scalar(select(func.coalesce(func.sum(MockPayment.amount), 0))
+                           .where(MockPayment.status.in_(["mock_paid", "mock_recorded"])))
     return {"items": items, "reservations": res, "users": users, "mock_payment_total": mock_total,
             "status_labels": sm.STATUS_LABELS}
 
@@ -252,6 +253,7 @@ class DropoffSlotBody(BaseModel):
 
 
 class SlotPatch(BaseModel):
+    date: Optional[date_cls] = None
     start_time: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
     end_time: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
     capacity: Optional[int] = Field(default=None, ge=1, le=1000)
@@ -289,8 +291,14 @@ def edit_dropoff(sid: int, body: SlotPatch, user: User = Depends(admin_only), db
         raise HTTPException(404, "時段不存在")
     booked = db.scalar(select(func.count()).select_from(DropoffAppointment).where(
         DropoffAppointment.slot_id == sid, DropoffAppointment.status.in_(["booked", "checked_in"]))) or 0
+    before = (s.date, s.start_time, s.end_time, s.location)
     _apply_slot_patch(s, body, booked)
     sm.log(db, user, "dropoff_slot_update", detail=f"slot {sid}: {body.model_dump(exclude_none=True)}")
+    if (s.date, s.start_time, s.end_time, s.location) != before:  # 通知已預約此時段的賣家
+        for a in db.scalars(select(DropoffAppointment).where(DropoffAppointment.slot_id == sid,
+                                                              DropoffAppointment.status == "booked")):
+            db.add(Notification(user_id=a.seller_id, title="入庫時段已變更",
+                                body=f"「{a.item.title}」的入庫時段改為 {s.date:%m/%d} {s.start_time}–{s.end_time}。"))
     db.commit()
     return {**dropoff_slot_out(s), "booked": booked}
 
@@ -349,8 +357,14 @@ def edit_openday(sid: int, body: SlotPatch, user: User = Depends(admin_only), db
         raise HTTPException(404, "時段不存在")
     booked = db.scalar(select(func.count()).select_from(Reservation).where(
         Reservation.pickup_slot_id == sid, Reservation.status.in_(ResStatus.OPEN))) or 0
+    before = (s.date, s.start_time, s.end_time, s.location)
     _apply_slot_patch(s, body, booked)
     sm.log(db, user, "openday_slot_update", detail=f"slot {sid}: {body.model_dump(exclude_none=True)}")
+    if (s.date, s.start_time, s.end_time, s.location) != before:  # 日期、時間或地點改了：通知已選此時段的買家
+        for r in db.scalars(select(Reservation).where(Reservation.pickup_slot_id == sid, Reservation.status.in_(ResStatus.OPEN))):
+            db.add(Notification(user_id=r.buyer_id, title="Open Day 取貨時段已變更",
+                                body=f"「{r.item.title}」的取貨時段改為 {s.date:%m/%d} {s.start_time}–{s.end_time}"
+                                     f"{'，地點：' + s.location if s.location else ''}。如無法配合，請到「我的預訂」改選其他時段。"))
     db.commit()
     return {**openday_slot_out(s), "booked": booked}
 
@@ -496,8 +510,19 @@ def reminders_run(user: User = Depends(admin_only), db: Session = Depends(get_db
 
 @router.get("/payments")
 def payments(user: User = Depends(admin_only), db: Session = Depends(get_db)):
-    return [{"id": p.id, "reservation_id": p.reservation_id, "amount": p.amount, "status": p.status, "note": p.note,
-             "created_at": dt(p.created_at)} for p in db.scalars(select(MockPayment).order_by(MockPayment.id.desc()))]
+    """模擬交易紀錄：皆為模擬，沒有實際收款或撥款。"""
+    rows = []
+    paid = refunded = 0
+    for p in db.scalars(select(MockPayment).order_by(MockPayment.id.desc())):
+        r = p.reservation
+        if p.status == "mock_refunded":
+            refunded += p.amount
+        else:
+            paid += p.amount
+        rows.append({**pay_svc.payment_out(p), "reservation_id": p.reservation_id,
+                     "reservation_status": r.status, "item_id": r.item_id, "item_title": r.item.title,
+                     "buyer_email": r.buyer.email, "seller_email": r.item.seller.email})
+    return {"is_mock": True, "paid_total": paid, "refunded_total": refunded, "rows": rows}
 
 
 @router.get("/audit")

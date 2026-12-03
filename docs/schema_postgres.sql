@@ -302,9 +302,17 @@ CREATE TABLE mock_payments (
 	reservation_id INTEGER NOT NULL, 
 	amount INTEGER NOT NULL, 
 	status VARCHAR(20) NOT NULL, 
+	method VARCHAR(20) NOT NULL, 
+	payer_id INTEGER, 
 	note VARCHAR(200) NOT NULL, 
 	created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL, 
+	refunded_at TIMESTAMP WITHOUT TIME ZONE, 
 	PRIMARY KEY (id), 
 	CONSTRAINT ck_payment_amount CHECK (amount >= 0), 
-	FOREIGN KEY(reservation_id) REFERENCES reservations (id)
+	FOREIGN KEY(reservation_id) REFERENCES reservations (id), 
+	FOREIGN KEY(payer_id) REFERENCES users (id)
 );
+
+CREATE INDEX ix_mock_payments_reservation_id ON mock_payments (reservation_id);
+
+CREATE UNIQUE INDEX uq_payment_reservation_paid ON mock_payments (reservation_id) WHERE status IN ('mock_paid','mock_recorded');

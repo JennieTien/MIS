@@ -7,6 +7,9 @@ const ROUTES = [
   ["login", { load: () => import("./pages/login.js") }],
   ["market", { load: () => import("./pages/market.js") }],
   ["item/:id", { load: () => import("./pages/item.js") }],
+  ["openday", { load: () => import("./pages/openday.js") }],
+  ["donate", { load: () => import("./pages/donate.js") }],
+  ["transactions", { load: () => import("./pages/transactions.js"), auth: true }],
   ["sell", { load: () => import("./pages/sell.js"), auth: true, roles: ["seller"] }],
   ["sell/:id", { load: () => import("./pages/sell.js"), auth: true, roles: ["seller"] }],
   ["seller", { load: () => import("./pages/seller.js"), auth: true, roles: ["seller"] }],
@@ -60,13 +63,14 @@ function tabs() {
 
 function renderNav(path) {
   const root = path.split("/")[0] || "market";
-  const alias = { item: "market", reserve: "buyer", pickup: "buyer", storage: "seller", seller: "me", notifications: "me", login: "login" };
+  const alias = { item: "market", reserve: "buyer", pickup: "buyer", storage: "seller", seller: "me", notifications: "me", login: "login",
+    openday: "market", donate: "market", transactions: "me" };
   const active = alias[root] ?? root;
   const tb = tabs();
   document.getElementById("tabbar").innerHTML = tb.map(([p, ic, en, zh]) =>
     `<a href="#/${p}" class="${active === p ? "active" : ""}" aria-label="${zh}">${icon(ic)}<span>${en}</span></a>`).join("");
   const u = session.user;
-  const top = [["market", "Marketplace"]];
+  const top = [["market", "Marketplace"], ["openday", "Open Day"], ["donate", "免費捐贈"]];
   if (!u || hasRole("seller")) top.push(["sell", "我要上架"], ["seller", "我的上架"]);
   if (!u || hasRole("buyer")) top.push(["buyer", "我的預訂"]);
   if (u && hasRole("staff")) top.push(["staff", "Staff"]);

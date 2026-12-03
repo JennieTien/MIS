@@ -21,6 +21,7 @@ DEFAULT_SETTINGS = {
     "show_full_location": False,
     "open_day_name": "NCCU Dorm Market Open Day",
     "open_day_location": "自強十舍地下室交誼廳",
+    "open_day_intro": "開學入宿週，學長姐退宿時留下的家電與生活用品集中在宿舍地下室。已線上預訂的同學請在選定的時段，帶著取貨 QR Code 到現場取貨；沒有預訂的新生也可以到現場挑選尚未被預訂的商品。",
     "no_show_rule": "Open Day 結束後仍未取貨的預訂，由管理員取消並重新釋出商品。",
     "reminders_enabled": True,
     "reminder_days_before": 7,
@@ -66,6 +67,14 @@ def migrate(db: Session) -> None:
     for col in ("brand", "model_number"):
         if col not in item_cols:
             db.execute(text(f"ALTER TABLE items ADD COLUMN {col} VARCHAR(60) NOT NULL DEFAULT ''"))
+    # Phase 4：模擬付款的付款方式、付款人、退款時間，以及「每筆訂單只有一筆有效付款」索引
+    pay_cols = {c["name"] for c in inspect(db.connection()).get_columns("mock_payments")}
+    for col, ddl in (("method", "VARCHAR(20) NOT NULL DEFAULT 'legacy'"), ("payer_id", "INTEGER"),
+                     ("refunded_at", "TIMESTAMP")):
+        if col not in pay_cols:
+            db.execute(text(f"ALTER TABLE mock_payments ADD COLUMN {col} {ddl}"))
+    db.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_reservation_paid ON mock_payments (reservation_id) "
+                    "WHERE status IN ('mock_paid','mock_recorded')"))
     # 修正改名時留下的重複字樣（只有仍是舊預設值時才改，不覆蓋 Admin 自訂的名稱）
     if get_setting(db, "open_day_name") in ("NCCU NCCU Dorm Market Open Day", "NCCU 宿續 Open Day"):
         set_setting(db, "open_day_name", DEFAULT_SETTINGS["open_day_name"])

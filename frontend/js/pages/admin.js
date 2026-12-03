@@ -1,10 +1,10 @@
 import { del, get, patch, post, put, api } from "../api.js";
-import { ITEM_STATUS_LABEL, RES_LABEL, confirmDialog, esc, fmtDate, fmtDateTime, icon, price, resBadge, run, slotText,
+import { ITEM_STATUS_LABEL, RES_LABEL, confirmDialog, esc, fmtDate, fmtDateTime, icon, modal, price, resBadge, run, slotText,
   statusBadge, toast } from "../ui.js";
 
 const TABS = [["overview", "總覽"], ["dates", "日期與規則"], ["openday", "Open Day"], ["dropoff", "入庫時段"], ["slots", "地下室儲位"],
   ["cats", "商品分類"], ["items", "商品"], ["orders", "訂單"], ["users", "使用者權限"], ["insp", "品管紀錄"], ["notify", "系統通知"],
-  ["pay", "模擬金流"], ["audit", "稽核紀錄"]];
+  ["pay", "模擬交易紀錄"], ["audit", "稽核紀錄"]];
 
 const table = (heads, rows) => rows.length
   ? `<div class="table-wrap"><table class="data"><thead><tr>${heads.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`
@@ -82,6 +82,7 @@ const PANELS = {
         <div class="field"><label>Open Day 活動名稱</label><input class="input" id="open_day_name" value="${esc(v.open_day_name)}"></div>
         <div class="field"><label>Open Day 地點</label><input class="input" id="open_day_location" value="${esc(v.open_day_location)}"></div>
       </div>
+      <div class="field"><label>Open Day 活動介紹（顯示在活動頁）</label><textarea class="textarea" id="open_day_intro" maxlength="500">${esc(v.open_day_intro || "")}</textarea></div>
       <div class="field"><label>未取貨處理規則（顯示給買家）</label><input class="input" id="no_show_rule" value="${esc(v.no_show_rule)}"></div>
       <label class="row small"><input type="checkbox" id="show_full_location" ${v.show_full_location ? "checked" : ""}> 對尚未預訂的買家公開完整儲位編號</label>
       <div class="form-grid two">
@@ -111,7 +112,7 @@ const PANELS = {
       await put("/api/admin/settings", {
         move_out_date: fromLocal(g("move_out_date").value), listing_deadline: fromLocal(g("listing_deadline").value),
         semester_start_date: fromLocal(g("semester_start_date").value), reservation_limit: +g("reservation_limit").value,
-        open_day_name: g("open_day_name").value, open_day_location: g("open_day_location").value,
+        open_day_name: g("open_day_name").value, open_day_location: g("open_day_location").value, open_day_intro: g("open_day_intro").value,
         no_show_rule: g("no_show_rule").value, show_full_location: g("show_full_location").checked,
         reminders_enabled: g("reminders_enabled").checked, reminder_days_before: +g("reminder_days_before").value,
       });
@@ -129,8 +130,9 @@ const PANELS = {
         <div class="field"><label>人數上限</label><input class="input" type="number" id="c" value="40" min="1"></div>
         <div class="field" style="grid-column:span 2"><label>地點</label><input class="input" id="l" placeholder="例如：自強十舍地下室交誼廳"></div></div>
       <button class="btn" id="add">新增時段</button></div>
-      <div style="margin-top:14px">${table(["日期", "時段", "地點", "已預約 / 上限", ""], slots.map((s) => `<tr><td>${fmtDate(s.date)}</td><td>${esc(s.start)}–${esc(s.end)}</td><td>${esc(s.location)}</td><td>${capCell(s)}</td>
-        <td><button class="btn ghost sm" data-del="${s.id}">刪除</button></td></tr>`))}</div>`;
+      <p class="small muted" style="margin:14px 0 6px">活動日期即為各取貨時段的日期，會顯示在 <a href="#/openday">Open Day 活動頁</a>。修改已有人選擇的時段日期、時間或地點時，系統會通知這些買家。</p>
+      <div>${table(["日期", "時段", "地點", "已預約 / 上限", ""], slots.map((s) => `<tr><td>${fmtDate(s.date)}</td><td>${esc(s.start)}–${esc(s.end)}</td><td>${esc(s.location)}</td><td>${capCell(s)}</td>
+        <td class="row" style="gap:6px;flex-wrap:nowrap"><button class="btn ghost sm" data-edit="${s.id}">編輯</button><button class="btn ghost sm" data-del="${s.id}" ${s.booked ? "disabled title='已有人選擇，無法刪除'" : ""}>刪除</button></td></tr>`))}</div>`;
     const g = (id) => p.querySelector("#" + id);
     g("add").addEventListener("click", (e) => run(e.currentTarget, async () => {
       if (!g("d").value) throw new Error("請選擇日期");
@@ -139,6 +141,23 @@ const PANELS = {
     }));
     p.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => run(b, async () => { await del(`/api/admin/openday-slots/${b.dataset.del}`); reload(); })));
     bindCap(p, "/api/admin/openday-slots", reload);
+    p.querySelectorAll("[data-edit]").forEach((b) => b.addEventListener("click", () => {
+      const s = slots.find((x) => String(x.id) === b.dataset.edit);
+      modal(`<h3>編輯取貨時段</h3>
+        <div class="form-grid two">
+          <div class="field"><label>日期</label><input class="input" type="date" id="ed" value="${s.date}"></div>
+          <div class="field"><label>人數上限（已預約 ${s.booked}）</label><input class="input" type="number" id="ec" min="${Math.max(1, s.booked)}" value="${s.capacity}"></div>
+          <div class="field"><label>開始</label><input class="input" type="time" id="es" value="${s.start}"></div>
+          <div class="field"><label>結束</label><input class="input" type="time" id="ee" value="${s.end}"></div></div>
+        <div class="field"><label>地點</label><input class="input" id="el" value="${esc(s.location)}"></div>
+        ${s.booked ? `<p class="small notice">已有 ${s.booked} 位買家選擇此時段，修改日期、時間或地點會通知他們。</p>` : ""}
+        <div class="row" style="gap:8px;margin-top:12px"><button class="btn ghost grow" data-close>取消</button><button class="btn grow" id="esave">儲存</button></div>`,
+      (m, close) => m.querySelector("#esave").addEventListener("click", (e) => run(e.currentTarget, async () => {
+        const q = (id) => m.querySelector("#" + id).value;
+        await patch(`/api/admin/openday-slots/${s.id}`, { date: q("ed"), start_time: q("es"), end_time: q("ee"), capacity: +q("ec"), location: q("el") });
+        close(); toast("時段已更新"); reload();
+      })));
+    }));
   },
 
   async dropoff(p, reload) {
@@ -297,10 +316,19 @@ const PANELS = {
   },
 
   async pay(p) {
-    const rows = await get("/api/admin/payments");
-    p.innerHTML = `<p class="notice demo small">尚未串接真實金流。以下為 Mock Payment 模擬紀錄，不代表已實際付款或撥款給賣家。</p>
-      <div style="margin-top:12px">${table(["#", "訂單", "金額", "狀態", "說明", "時間"], rows.map((r) => `<tr><td>${r.id}</td><td>#${r.reservation_id}</td><td>NT$ ${r.amount.toLocaleString()}</td>
-        <td><span class="badge demo">模擬</span></td><td class="small">${esc(r.note)}</td><td class="small">${fmtDateTime(r.created_at)}</td></tr>`))}</div>`;
+    const d = await get("/api/admin/payments");
+    const ST = { mock_paid: ["ok", "模擬付款"], mock_recorded: ["ok", "模擬紀錄（舊）"], mock_refunded: ["", "模擬退款"] };
+    p.innerHTML = `<p class="notice demo small"><strong>模擬交易，不是真實金流。</strong>平台尚未串接金流商：以下紀錄沒有實際扣款、收款，也沒有撥款給任何賣家。</p>
+      <div class="stat-grid" style="margin:12px 0">
+        <div class="stat"><div class="n">NT$ ${d.paid_total.toLocaleString()}</div><div class="l">模擬付款（有效）</div></div>
+        <div class="stat"><div class="n">NT$ ${d.refunded_total.toLocaleString()}</div><div class="l">模擬退款</div></div>
+        <div class="stat"><div class="n">${d.rows.length}</div><div class="l">紀錄筆數</div></div></div>
+      ${table(["#", "訂單", "商品", "買家 → 賣家", "金額", "方式", "狀態", "時間"], d.rows.map((r) => `<tr><td>${r.id}</td>
+        <td>#${r.reservation_id}<div class="tiny">${resBadge(r.reservation_status)}</div></td><td>${esc(r.item_title)}</td>
+        <td class="small">${esc(r.buyer_email)}<br>→ ${esc(r.seller_email)}</td><td>NT$ ${r.amount.toLocaleString()}</td>
+        <td class="small">${esc(r.method_label)}</td>
+        <td><span class="badge ${ST[r.status]?.[0] ?? ""}">${ST[r.status]?.[1] ?? esc(r.status)}</span> <span class="badge demo">模擬</span></td>
+        <td class="small">${fmtDateTime(r.created_at)}${r.refunded_at ? `<br>退款 ${fmtDateTime(r.refunded_at)}` : ""}</td></tr>`))}`;
   },
 
   async audit(p) {

@@ -12,6 +12,7 @@ SETTING_SPECS = {
     "show_full_location": ("bool", "是否對尚未預訂的買家公開完整儲位編號"),
     "open_day_name": ("str", "Open Day 活動名稱"),
     "open_day_location": ("str", "Open Day 活動地點"),
+    "open_day_intro": ("str", "Open Day 活動介紹"),
     "no_show_rule": ("str", "未取貨處理規則說明"),
     "reminders_enabled": ("bool", "是否自動發送提醒通知"),
     "reminder_days_before": ("int", "重要日期前幾天開始提醒"),

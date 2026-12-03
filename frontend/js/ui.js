@@ -228,3 +228,12 @@ export function slotPicker(slots, selectedId, { disabledFn } = {}) {
       <strong>${fmtDate(s.date)}</strong><span>${esc(s.start)}–${esc(s.end)}・${full ? "已額滿" : `剩 ${s.capacity - (s.booked || 0)} 名`}</span></button>`;
   }).join("")}</div>`;
 }
+
+// 付款狀態（皆為模擬交易）。payment 為後端 reservation.payment（payments.summary）。
+export function payBadge(payment) {
+  if (!payment) return "";
+  const tone = { free: "free", paid: "ok", unpaid: "warn", refunded: "" }[payment.state] ?? "";
+  const text = payment.state === "free" ? "免費・不需付款" : payment.state === "paid" ? "已模擬付款"
+    : payment.state === "refunded" ? "已模擬退款" : "尚未付款";
+  return `<span class="badge ${tone}">${text}</span>${payment.state === "free" ? "" : ' <span class="badge demo">模擬交易</span>'}`;
+}

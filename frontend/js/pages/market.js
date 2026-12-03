@@ -40,6 +40,9 @@ export async function render(view, { query }) {
 
   view.innerHTML = `
     <h1 class="page-title">Marketplace<span class="en">在庫 ${ov.warehouse.in_stock} 件・可預訂 ${ov.warehouse.available} 件</span></h1>
+    <div class="row" style="gap:8px;margin:-4px 0 12px;flex-wrap:wrap">
+      <a class="pill" href="#/openday">${icon("clock").replace("<svg", '<svg style="width:14px;vertical-align:-2px"')} ${esc(ov.open_day.name)}</a>
+      <a class="pill" href="#/donate">${icon("gift").replace("<svg", '<svg style="width:14px;vertical-align:-2px"')} 免費捐贈區</a></div>
     <form class="search" id="sf" role="search">${icon("search")}<input id="q" type="search" placeholder="Search for anything..." value="${esc(f.q)}" aria-label="搜尋商品"></form>
     <div class="chips" style="margin-top:12px" id="filters"></div>
     <div id="size-row"></div>

@@ -318,15 +318,31 @@ class ReminderLog(Base):
 
 
 class MockPayment(Base):
-    """尚未串接真實金流：只記錄模擬款項，不代表已實際付款或撥款。"""
+    """尚未串接真實金流：只記錄模擬款項，不代表已實際付款或撥款。
+
+    status：mock_paid（模擬付款）、mock_refunded（訂單取消後模擬退款）、mock_recorded（Phase 4 以前的舊紀錄）
+    method：online_mock（買家在平台按「模擬付款」）、onsite_mock（Open Day 工作人員登記現場收款）、legacy
+    """
     __tablename__ = "mock_payments"
     id: Mapped[int] = mapped_column(primary_key=True)
-    reservation_id: Mapped[int] = mapped_column(ForeignKey("reservations.id"))
+    reservation_id: Mapped[int] = mapped_column(ForeignKey("reservations.id"), index=True)
     amount: Mapped[int] = mapped_column(Integer)
-    status: Mapped[str] = mapped_column(String(20), default="mock_recorded")
+    status: Mapped[str] = mapped_column(String(20), default="mock_paid")
+    method: Mapped[str] = mapped_column(String(20), default="legacy")
+    payer_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"))
     note: Mapped[str] = mapped_column(String(200), default="模擬紀錄：未進行真實付款或撥款")
-    __table_args__ = (CheckConstraint("amount >= 0", name="ck_payment_amount"),)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    refunded_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+
+    reservation: Mapped["Reservation"] = relationship()
+
+    __table_args__ = (
+        CheckConstraint("amount >= 0", name="ck_payment_amount"),
+        # 同一筆訂單只能有一筆有效（未退款）的模擬付款
+        Index("uq_payment_reservation_paid", "reservation_id", unique=True,
+              sqlite_where=text("status IN ('mock_paid','mock_recorded')"),
+              postgresql_where=text("status IN ('mock_paid','mock_recorded')")),
+    )
 
 
 class AuditLog(Base):

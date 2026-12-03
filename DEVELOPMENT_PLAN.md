@@ -2,7 +2,7 @@
 
 對照專案規格書檢查專案後的紀錄：專案架構、資料庫設計、目前進度與開發順序。
 
-- **最後更新**：2026-12-04（Phase 3 已確認）
+- **最後更新**：2026-12-04（Phase 4 完成，待確認）
 - **團隊已決定**：保留現有技術架構、維持現在的藍灰配色、首頁直接打開市集（不另做介紹頁）
 
 **狀態標示**
@@ -33,13 +33,14 @@ MIS/
 │  ├─ settings_store.py       系統設定（日期、上限…）讀寫
 │  ├─ routers/                API
 │  │  ├─ auth_routes.py       寄送驗證碼、驗證、個人資料
-│  │  ├─ public.py            市集、商品、類別、總覽、通知
+│  │  ├─ public.py            市集、商品、類別、總覽、通知、Open Day 活動資訊、交易紀錄
 │  │  ├─ seller.py            刊登、照片、AI、建議價、AR 量測紀錄、入庫預約
-│  │  ├─ buyer.py             預訂、取貨時段、確認收貨
+│  │  ├─ buyer.py             預訂、取貨時段、模擬付款、確認收貨
 │  │  ├─ staff.py             掃描 QR、入庫報到、品管、交付、現場現貨
 │  │  └─ admin.py             設定、類別、時段、儲位、使用者、統計、廣播
 │  └─ services/
 │     ├─ reservations.py      預訂鎖定、取消、交付、確認收貨
+│     ├─ payments.py          模擬付款、模擬退款（非真實金流）
 │     ├─ qr.py                QR token 產生與一次性核銷
 │     ├─ mailer.py            SMTP 寄送驗證碼
 │     ├─ dropoffs.py          入庫預約共用規則（取消同步、時段是否已結束）
@@ -59,6 +60,7 @@ MIS/
 │     ├─ camera.js            智慧相機：拍攝清單引導、快門／自動拍攝
 │     ├─ camera_quality.js    智慧相機即時畫質檢查（亮度、反光、清晰度、晃動；非 AI）
 │     └─ pages/               market, item, sell, seller, storage, buyer, reserve, pickup,
+│                             openday（活動頁）, donate（捐贈區）, transactions（交易紀錄）,
 │                             staff, admin, login, me, notifications, landing（首頁＝市集）
 ├─ tests/
 │  ├─ conftest.py             測試環境（暫存資料庫、示範帳號）
@@ -66,7 +68,8 @@ MIS/
 │  ├─ test_phase1.py          類別分區、尺寸篩選、舊資料庫升級
 │  ├─ test_phase2.py          重要日期、提醒、入庫名額、QR 入庫、品管、倉儲庫存
 │  ├─ test_phase3.py          AI 辨識／評級、描述、建議價、AR 量測紀錄、AI 服務狀態
-│  └─ test_camera_quality.py  智慧相機畫質檢查（以 quickjs 執行前端程式）
+│  ├─ test_camera_quality.py  智慧相機畫質檢查（以 quickjs 執行前端程式）
+│  └─ test_phase4.py          Open Day、取貨時段、QR 交付、捐贈、模擬付款、交易紀錄（完整流程）
 ├─ docs/schema_postgres.sql   PostgreSQL DDL（自動產生）
 ├─ data/                      本機資料庫與上傳照片（不進 git）
 ├─ requirements.txt           Python 套件
@@ -114,10 +117,13 @@ MIS/
 | F9 買家 Dashboard | ✅ | 開學倒數、可預訂件數、預訂清單 |
 | F10 市集（搜尋、篩選、排序、規格比較） | ✅ | 類別、價格／免費、外觀、自訂長寬高、功能測試、供應狀態 |
 | F11 線上預訂（防重複） | ✅ | 8 個人同時搶同一件只有 1 人成功（SQLite 與 PostgreSQL 都測過） |
-| F12 Open Day 時段選擇 | ✅ | |
-| F13 QR 取貨核銷 | ✅ | 每張只能核銷一次；未交付不能確認收貨 |
-| 捐贈（NT$0、FREE） | ✅ | |
-| 金流 | 🟡 | **模擬紀錄**，介面標示「未實際付款或撥款」 |
+| F12 Open Day 活動頁 | ✅ | 不需登入：活動名稱、介紹、日期（取自取貨時段）、地點、各時段剩餘名額、即時庫存與可領捐贈數、取貨流程 |
+| F12 Open Day 時段管理與選擇 | ✅ | Admin 可新增、編輯日期／時間／地點／名額（不能低於已預約）、刪除無人選擇的時段；修改時通知已選的買家。買家不能選已結束或額滿的時段 |
+| F13 Staff QR 掃描與取貨核銷 | ✅ | QR 由後端驗證（竄改、拿錯訂單都會被拒）；條件式 UPDATE 確保只能核銷一次，4 位工作人員同時掃描只有 1 次成功。相機掃描為 🟢（需實機） |
+| 訂單完成規則 | ✅ | 交付後訂單為「已交付」、商品仍是「已預訂」；買家確認收貨後訂單才 Completed、商品才 Sold（捐贈為 Picked Up） |
+| 捐贈（Donation Area） | ✅ | 捐贈區頁面、NT$0、不需也不能付款；品管未通過可轉捐贈 |
+| 金流（Mock Payment） | 🟡 | **模擬交易**：買家可線上模擬付款，或 Open Day 由工作人員登記現場收款；出售商品未付款不能交付；取消或未取貨會標記模擬退款。每筆訂單只能有一筆有效付款。所有畫面標示「模擬交易」，不會宣稱已實際扣款或撥款 |
+| 交易紀錄 | ✅ | 買家（購買、捐贈領取）、賣家（出售、捐贈）、Admin（全部模擬交易、有效與退款合計） |
 | Admin 統計、品管、倉儲、Open Day 管理 | ✅ | |
 | 操作紀錄（audit log） | ✅ | 每次狀態轉換都記錄 |
 
@@ -126,8 +132,7 @@ MIS/
 | 規格 | 缺少什麼 | Phase |
 |---|---|---|
 | F3/F5 | 實際連上 Claude 驗證辨識、評級、描述（程式已完成，需要 API 金鑰） | 3（待金鑰） |
-| F12 | **Open Day 活動頁**（日期、地點、介紹、已預訂數、現貨數；未預訂的新生也能看） | 4 |
-| 頁面 | **Donation Area 頁**（目前只能在市集篩選「免費」） | 4 |
+| 金流 | 真實金流（需合法金流商合約）；目前維持模擬 | 之後 |
 | 頁面 | 規格的「AR Measurement」「Storage Reservation」等已整合在刊登與賣家流程中，沒有獨立頁面，不影響功能 | — |
 | 資料庫 | Row Level Security：不採用，理由見 5.4 | — |
 
@@ -161,7 +166,7 @@ MIS/
 - 一筆預訂對應一位買家、一件商品、一個取貨時段：`reservations.buyer_id / item_id / pickup_slot_id`
 - 一筆入庫預約對應一位賣家、一件商品、一個時段：`dropoff_appointments.seller_id / item_id / slot_id`
 - 商品通過品管才會分配儲位：`items.storage_slot_id → storage_slots.id`；一個儲位同時只放一件在庫商品（`uq_item_slot_in_use`）
-- 一筆完成的出售預訂對應一筆模擬款項：`mock_payments.reservation_id → reservations.id`
+- 一筆出售預訂最多一筆**有效**模擬付款（部分唯一索引 `uq_payment_reservation_paid`），取消後可保留已退款紀錄：`mock_payments.reservation_id → reservations.id`、`mock_payments.payer_id → users.id`
 - QR 憑證以 `purpose`（dropoff / pickup）+ `ref_id` 指向入庫預約或預訂
 - 自動提醒紀錄：`reminder_logs.user_id → users.id`（NULL = 全體廣播）；`(kind, ref_key)` 唯一，同一則提醒只發一次
 
@@ -170,7 +175,8 @@ MIS/
 1. 預訂：`UPDATE items SET status='reserved' WHERE id=? AND status='available'`，影響筆數不是 1 就拒絕
 2. 部分唯一索引：同一商品只能有一筆 `active / handed_over` 預訂
 3. 每人預訂上限、時段容量：SQLite 以 `BEGIN IMMEDIATE` 序列化；PostgreSQL 以 `SELECT … FOR UPDATE` 鎖定買家列與時段列
-4. QR 核銷：`UPDATE qr_tokens SET status='used' WHERE id=? AND status='active'`；QR 上的編號必須與資料庫紀錄一致
+4. QR 核銷：`UPDATE qr_tokens SET status='used' WHERE id=? AND status='active'`；QR 上的編號必須與資料庫紀錄一致；交付時鎖定訂單列，並確認商品仍是 reserved、出售商品已付款（模擬）
+8. 模擬付款：部分唯一索引 `uq_payment_reservation_paid`，同一筆訂單同時送出多次付款只會成功一次
 5. 儲位：品管與移動儲位時鎖定儲位列，並有部分唯一索引 `uq_item_slot_in_use`
 6. 狀態同步：賣家撤回、取消，或 Admin 取消商品時，未報到的入庫預約一併取消、QR 作廢、名額與預計儲位釋出
 7. CHECK 限制：狀態值、價格 ≥ 0、捐贈品價格必須為 0、尺寸 > 0、容量 > 0
@@ -450,11 +456,15 @@ RLS 是給「瀏覽器直接連資料庫」的架構用的（例如 Supabase 前
 | `id` | SERIAL | ✔ | PK |  |
 | `reservation_id` | INTEGER | ✔ | FK → `reservations.id` |  |
 | `amount` | INTEGER | ✔ |  |  |
-| `status` | VARCHAR(20) | ✔ |  | `mock_recorded` |
+| `status` | VARCHAR(20) | ✔ |  | `mock_paid`（另有 `mock_refunded`、舊資料 `mock_recorded`） |
+| `method` | VARCHAR(20) | ✔ |  | `legacy`（`online_mock` 線上模擬、`onsite_mock` 現場模擬） |
+| `payer_id` | INTEGER |  | FK → `users.id` |  |
 | `note` | VARCHAR(200) | ✔ |  | `模擬紀錄：未進行真實付款或撥款` |
 | `created_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
+| `refunded_at` | TIMESTAMP WITHOUT TIME ZONE |  |  |  |
 
 - CHECK `ck_payment_amount`：`amount >= 0`
+- 部分唯一索引 `uq_payment_reservation_paid`：`reservation_id`，條件 `status IN ('mock_paid','mock_recorded')`
 
 ## 6. 開發順序
 
@@ -532,16 +542,38 @@ RLS 是給「瀏覽器直接連資料庫」的架構用的（例如 Supabase 前
 6. Staff 品管表單的「賣家 AI／AR 參考」
 7. 手機（HTTPS）上點「智慧相機拍攝」：允許相機權限、依序拍照、在暗處／晃動時的提示、自動拍攝、刪除重拍、完成後自動上傳並分析。電腦有視訊鏡頭也可在 localhost 試用
 
-### Phase 4：Open Day 與交易
+### Phase 4：Open Day 與交易　✅ 程式完成（2026-12-04），待確認
+
+先檢查既有程式碼：預訂、取貨時段、取貨 QR、Staff 掃描與交付、確認收貨、現場現貨都已存在，沒有重寫；補上活動頁、捐贈區、模擬付款流程與交易紀錄，並修正規則缺口。
 
 | 順序 | 工作 | 狀態 |
 |---|---|---|
-| 4-1 | Open Day 活動頁 | ⬜ |
-| 4-2 | Donation Area 頁 | ⬜ |
-| 4-3 | 實機驗證：Open Day 掃描取貨 QR Code | 🟢 |
-| 4-4 | 真實金流（需合法金流商合約，現階段維持模擬） | 🟡 |
+| 4-1 | Open Day 活動頁（`#/openday`，不需登入）；Admin 可設定活動介紹 | ✅ |
+| 4-2 | 活動日期與取貨時段管理：可編輯日期／時間／地點／名額，修改時通知已選的買家；已有人選的時段不能刪除 | ✅ |
+| 4-3 | 修正：買家可以選到已結束的取貨時段 | ✅ |
+| 4-4 | 買家取貨頁：五步驟進度（預訂 → 選時段 → 付款或免付 → 交付 → 確認收貨）、付款狀態、QR Code | ✅ |
+| 4-5 | Staff 掃描與核銷：顯示付款狀態；未付款需登記現場收款（模擬）才能交付；QR 已使用時明確提示 | ✅（相機掃描 🟢 待實機） |
+| 4-6 | 修正：交付時沒有確認商品仍是「已預訂」；交付時鎖定訂單列 | ✅ |
+| 4-7 | 捐贈區頁面（`#/donate`）；捐贈不需付款，也不能建立付款紀錄 | ✅ |
+| 4-8 | Mock Payment：線上模擬付款、現場模擬收款、取消／未取貨模擬退款、每筆訂單一筆有效付款；付款不會改變訂單或商品狀態 | 🟡 模擬（依規格） |
+| 4-9 | 交易紀錄：買家與賣家（`#/transactions`）、Admin「模擬交易紀錄」（有效與退款合計） | ✅ |
+| 4-10 | 修正：前端檔案沒有快取標頭，瀏覽器沿用舊版 JS，導致新頁面打不開；改為每次確認版本（`Cache-Control: no-cache`） | ✅ |
+| 4-11 | 真實金流（需合法金流商合約） | ⬜ 不在本階段 |
 
-其餘（取貨核銷、交付、確認收貨、現場現貨、捐贈、模擬金流）已完成。
+**規則變更**：以前買家確認收貨時才自動寫一筆模擬款項；現在出售商品必須在**交付前**完成模擬付款（線上或現場登記），確認收貨不再自動建立款項。舊的模擬紀錄保留（`method = legacy`）。
+
+**測試**
+- 自動測試：`tests/test_phase4.py` 共 11 項，每項都從上架、入庫、品管開始走完整流程。涵蓋：活動頁、時段編輯與通知、已結束時段、線上付款完整流程、竄改與拿錯的 QR、重複核銷、交付後仍未 Sold、確認收貨後 Sold、現場收款、捐贈免付、取消與未取貨模擬退款、4 人同時交付只成功 1 次、5 次同時付款只成功 1 次、舊資料庫升級。
+- 全部 54 項在 SQLite 通過；PostgreSQL 47 項通過（畫質檢查不使用資料庫，在該環境略過）；新的部分唯一索引已在 PostgreSQL 確認建立。
+- 在本機以真實 HTTP 走過一次（開發模式測試伺服器）：出售（未付款交付被拒 → 模擬付款 → 掃描 → 交付 → 重複核銷 409 → 確認收貨 → Sold）、捐贈（付款被拒 → 交付 → Picked Up）、現場收款，以及三方交易紀錄。本機正式資料庫已自動升級 `mock_payments`。
+
+**請人工確認**（在 http://localhost:8001）：
+1. 導覽列「Open Day」活動頁、「免費捐贈」捐贈區（未登入也能看）
+2. Admin →「日期與規則」：活動介紹；Admin →「Open Day」：編輯時段
+3. 買家預訂 → 取貨頁：選時段、模擬付款（確認對話框與「模擬交易」標示）、QR Code
+4. Staff →「掃描 QR Code」：付款狀態、未付款時的現場收款勾選、交付；同一張 QR 再掃一次
+5. 買家「確認收貨」→「我的」→「交易紀錄」；賣家的交易紀錄；Admin「模擬交易紀錄」
+6. 手機實機：相機掃描取貨 QR Code
 
 ## 7. 需要外部服務、環境變數或特殊裝置的功能
 
@@ -553,7 +585,7 @@ RLS 是給「瀏覽器直接連資料庫」的架構用的（例如 Supabase 前
 | 智慧相機 | 手機或電腦相機、HTTPS（localhost 除外）；iPhone Safari 與 Android Chrome 都支援 | 未實機驗證；無法開相機時改用一般上傳 |
 | AR 測量 | Android Chrome + ARCore 手機、HTTPS | 未實機驗證；不支援時頁面說明原因（非 HTTPS／無 WebXR／裝置不支援）並改手動輸入 |
 | 相機掃描 QR Code | 手機相機、HTTPS；不支援 BarcodeDetector 的瀏覽器需能連到 CDN 下載 jsQR | 未實機驗證；可手動輸入代碼 |
-| 真實金流 | 合法金流商（綠界、藍新、LINE Pay 等）商店帳號 | 未串接，只有模擬紀錄 |
+| 真實金流 | 合法金流商（綠界、藍新、LINE Pay 等）商店帳號 | 未串接。目前為模擬付款與模擬退款紀錄，所有畫面標示「模擬交易」 |
 | 正式資料庫 | `DX_DATABASE_URL` 或 `DATABASE_URL`（PostgreSQL） | 程式已支援並通過測試；雲端免費方案的硬碟常在重新部署時清空，正式上線建議使用 |
 | 自動提醒排程 | `DX_REMINDER_INTERVAL_MIN`（預設 60 分鐘；0 = 只能由 Admin 手動執行） | 不需外部服務。多台伺服器同時執行也不會重複發送 |
 | 其他設定 | `DX_EMAIL_DOMAIN`、`DX_ADMIN_EMAILS`、`DX_SEED_DEMO`、`DX_DATA_DIR` | 見 README |

@@ -241,12 +241,17 @@ def relocate(item_id: int, body: RelocateBody, user: User = Depends(staff_only),
     return item_out(db, item, user, detail=True)
 
 
+class HandoverBody(BaseModel):
+    code: str
+    collect_onsite: bool = False  # 出售商品尚未付款時，由工作人員登記「現場收款（模擬）」
+
+
 @router.post("/pickups/{rid}/handover")
-def handover(rid: int, body: ScanBody, user: User = Depends(staff_only), db: Session = Depends(get_db)):
-    r = db.get(Reservation, rid)
+def handover(rid: int, body: HandoverBody, user: User = Depends(staff_only), db: Session = Depends(get_db)):
+    r = db.scalar(select(Reservation).where(Reservation.id == rid).with_for_update())
     if not r:
         raise HTTPException(404, "找不到訂單")
-    res_svc.hand_over(db, r, body.code, user)
+    res_svc.hand_over(db, r, body.code, user, collect_onsite=body.collect_onsite)
     return reservation_out(db, r, user)
 
 

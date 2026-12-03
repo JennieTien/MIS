@@ -11,9 +11,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import state_machine as sm
-from ..models import Item, ItemStatus as S, MockPayment, Notification, Reservation, ResStatus, User, utcnow
+from ..models import Item, ItemStatus as S, Notification, Reservation, ResStatus, User, utcnow
 from ..settings_store import reservation_limit
-from . import qr
+from . import payments, qr
 
 
 def open_count(db: Session, buyer_id: int) -> int:
@@ -71,15 +71,25 @@ def cancel(db: Session, r: Reservation, actor: User, actor_role: str, reason: st
     if item.status == S.RESERVED:
         sm.transition(db, item, S.AVAILABLE, actor, actor_role, f"reservation {r.id} {status}: {reason}")
     qr.revoke_for(db, "pickup", r.id)
+    payments.refund_if_paid(db, r, "取消" if status == ResStatus.CANCELLED else "因未取貨釋出")
     db.add(Notification(user_id=r.buyer_id, title="預訂已取消" if status == ResStatus.CANCELLED else "預訂因未取貨已釋出",
                         body=f"「{item.title}」的預訂已{'取消' if status == ResStatus.CANCELLED else '依規則釋出'}。{reason}"))
     db.commit()
 
 
-def hand_over(db: Session, r: Reservation, code: str, staff: User) -> None:
+def hand_over(db: Session, r: Reservation, code: str, staff: User, collect_onsite: bool = False) -> None:
+    """工作人員交付商品：QR 必須由後端核銷成功（只能一次）；出售商品必須已付款或在現場登記收款（皆為模擬）。
+    交付後訂單為 handed_over，商品仍是 reserved；買家確認收貨後才會 completed／sold。"""
     if r.status != ResStatus.ACTIVE:
         raise HTTPException(409, "此預訂不在待取貨狀態")
-    qr.consume(db, code, "pickup", r.id, staff)
+    if r.item.status != S.RESERVED:
+        raise HTTPException(409, "商品目前不是已預訂狀態，無法交付")
+    need_pay = payments.requires_payment(r) and not payments.active_payment(db, r)
+    if need_pay and not collect_onsite:
+        raise HTTPException(409, "此訂單尚未付款：請買家先完成模擬付款，或由工作人員登記現場收款（模擬）")
+    qr.consume(db, code, "pickup", r.id, staff)  # 條件式 UPDATE：同一張 QR 只會成功一次
+    if need_pay:
+        payments.create(db, r, r.buyer, "onsite_mock")
     r.status = ResStatus.HANDED_OVER
     r.handed_over_at = utcnow()
     r.handed_over_by = staff.id
@@ -93,14 +103,15 @@ def confirm_receipt(db: Session, r: Reservation, buyer: User) -> None:
         raise HTTPException(403, "只能確認自己的訂單")
     if r.status != ResStatus.HANDED_OVER:
         raise HTTPException(409, "工作人員交付商品後才能確認收貨")
+    if payments.requires_payment(r) and not payments.active_payment(db, r):
+        raise HTTPException(409, "此訂單尚未付款，無法完成")
     item = r.item
     target = S.SOLD if item.listing_type == "sell" else S.PICKED_UP
     sm.transition(db, item, target, buyer, "buyer", f"reservation {r.id} completed")
     r.status = ResStatus.COMPLETED
     r.completed_at = utcnow()
     item.storage_slot_id = None  # 釋出儲位
-    if item.listing_type == "sell" and item.price > 0:
-        db.add(MockPayment(reservation_id=r.id, amount=item.price))
     db.add(Notification(user_id=item.seller_id, title="商品已完成交付",
-                        body=f"「{item.title}」已由買家取貨。" + ("（款項為模擬紀錄，尚未串接真實金流）" if item.listing_type == "sell" else "")))
+                        body=f"「{item.title}」已由買家取貨。" + ("款項為模擬交易紀錄，尚未串接真實金流，平台不會實際撥款。"
+                                                              if payments.requires_payment(r) else "感謝您的捐贈！")))
     db.commit()

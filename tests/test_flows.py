@@ -137,6 +137,10 @@ def test_full_flow(client, H):
     # Staff 掃描取貨 QR → 交付；QR 只能核銷一次
     scan = client.post("/api/staff/scan", headers=H["staff"], json={"code": pcode}).json()
     assert scan["purpose"] == "pickup" and scan["reservation"]["id"] == res["id"]
+    # 出售商品未付款不能交付（QR 也不會被核銷）；買家完成模擬付款後才可交付
+    assert client.post(f"/api/staff/pickups/{res['id']}/handover", headers=H["staff"], json={"code": pcode}).status_code == 409
+    paid = client.post(f"/api/buyer/reservations/{res['id']}/mock-pay", headers=H["buyer"]).json()
+    assert paid["payment"]["state"] == "paid" and paid["status"] == "active" and paid["item"]["status"] == "reserved"
     assert client.post(f"/api/staff/pickups/{res['id']}/handover", headers=H["staff"], json={"code": pcode}).status_code == 200
     assert client.post(f"/api/staff/pickups/{res['id']}/handover", headers=H["staff"], json={"code": pcode}).status_code == 409
 
@@ -149,7 +153,8 @@ def test_full_flow(client, H):
     assert r.json()["item"]["status"] == "sold"
 
     pays = client.get("/api/admin/payments", headers=H["admin"]).json()
-    assert any(p["amount"] == 250 and p["status"] == "mock_recorded" for p in pays)
+    assert pays["is_mock"] is True
+    assert any(p["amount"] == 250 and p["status"] == "mock_paid" and p["reservation_id"] == res["id"] for p in pays["rows"])
 
 
 def test_reservation_limit_and_cancel(client, H):

@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from .auth import has_role
 from .models import (AIAnalysis, DropoffAppointment, Inspection, Item, OpenDaySlot, Reservation, ResStatus, StorageSlot, User)
-from .services import qr
+from .services import payments, qr
 from .settings_store import get_setting
 from .state_machine import STATUS_LABELS
 
@@ -125,7 +125,7 @@ def reservation_out(db: Session, r: Reservation, viewer: User | None, with_qr: b
          "item": item_out(db, r.item, viewer), "pickup_slot": openday_slot_out(r.pickup_slot),
          "buyer": {"id": r.buyer.id, "name": r.buyer.name, "email": r.buyer.email},
          "created_at": dt(r.created_at), "handed_over_at": dt(r.handed_over_at), "completed_at": dt(r.completed_at),
-         "cancel_reason": r.cancel_reason}
+         "cancel_reason": r.cancel_reason, "payment": payments.summary(db, r)}
     if with_qr:
         d["qr"] = qr.out(qr.active_for(db, "pickup", r.id), r.item_id)
     return d

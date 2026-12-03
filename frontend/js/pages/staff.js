@@ -1,5 +1,5 @@
 import { get, post } from "../api.js";
-import { DIMS_SOURCE, FUNC_STATUS, USAGE, ACCESSORIES, dims, esc, fmtDate, fmtDateTime, icon, locationText, modal, price, resBadge, run,
+import { payBadge, DIMS_SOURCE, FUNC_STATUS, USAGE, ACCESSORIES, dims, esc, fmtDate, fmtDateTime, icon, locationText, modal, price, resBadge, run,
   slotText, statusBadge, thumb, toast } from "../ui.js";
 
 const TABS = [["scan", "掃描 QR Code"], ["dropoff", "入庫預約"], ["inventory", "倉儲庫存"], ["slots", "儲位"], ["pickup", "Open Day 取貨"], ["walkin", "現場現貨"]];
@@ -142,18 +142,27 @@ export async function render(view) {
   function pickupResult(box, r, code) {
     const res = r.reservation, it = res.item;
     const canHand = res.status === "active" && r.token_status === "active";
+    const pay = res.payment;
+    const unpaid = pay.required && pay.state !== "paid";
     box.innerHTML = `
       <div class="card stack">
         <div class="row between"><strong>取貨訂單 #${res.id}</strong>${resBadge(res.status)}</div>
         <dl class="kv" style="font-size:14px"><dt>買家</dt><dd>${esc(res.buyer.name)}（${esc(res.buyer.email)}）</dd>
           <dt>取貨時段</dt><dd>${slotText(res.pickup_slot)}</dd><dt>儲位</dt><dd><strong style="font-size:18px">${esc(it.location?.code || "—")}</strong> ${esc(it.location?.area || "")}</dd></dl>
         <div class="lrow" style="box-shadow:none;border:1px solid var(--line)"><div class="pic">${thumb(it)}</div><div class="grow"><div class="ttl">${esc(it.title)}</div><div class="sub">${price(it)}・${dims(it.dims)}</div></div></div>
+        <div><div class="label">付款</div>${payBadge(pay)}
+          ${pay.state === "paid" ? `<div class="small muted">${esc(pay.payment.method_label)}・NT$ ${pay.payment.amount.toLocaleString()}</div>` : ""}</div>
+        ${r.token_status !== "active" && res.status === "active" ? `<div class="notice warn">此 QR Code 已使用或已失效（${esc(r.token_status)}），不能再次核銷。</div>` : ""}
+        ${canHand && unpaid ? `<label class="notice warn row small" style="align-items:flex-start"><input type="checkbox" id="onsite" style="margin-top:3px">
+          <span>此訂單尚未付款。已在現場向買家收取 NT$ ${Number(it.price).toLocaleString()}，登記為「現場收款（模擬）」。<br><span class="tiny">金流尚未串接，此登記僅為模擬紀錄。</span></span></label>` : ""}
         ${canHand ? `<button class="btn block lg" id="ho">確認交付商品・核銷取貨 QR Code</button>` : ""}
         ${res.status === "handed_over" ? `<div class="notice">已交付，等待買家現場驗收並於手機點擊「確認收貨」。</div>` : ""}
         ${r.other_pending.length ? `<div><div class="label">此買家其他待取貨商品</div>${r.other_pending.map((o) => `<div class="small">• #${o.id} ${esc(o.item.title)}・儲位 ${esc(o.item.location?.code || "—")}（需掃描各自的 QR Code）</div>`).join("")}</div>` : ""}
       </div>`;
     box.querySelector("#ho")?.addEventListener("click", (e) => run(e.currentTarget, async () => {
-      const updated = await post(`/api/staff/pickups/${res.id}/handover`, { code });
+      const onsite = !!box.querySelector("#onsite")?.checked;
+      if (unpaid && !onsite) throw new Error("尚未付款：請確認已現場收款並勾選登記，或請買家先完成模擬付款");
+      const updated = await post(`/api/staff/pickups/${res.id}/handover`, { code, collect_onsite: onsite });
       toast("已交付，請買家確認收貨");
       pickupResult(box, { ...r, reservation: updated, token_status: "used" }, code);
     }));
@@ -227,8 +236,8 @@ export async function render(view) {
       <span class="small muted">交付商品請使用「掃描 QR Code」核銷</span></div><div id="pl"></div>`;
     panel.querySelector("#pd").addEventListener("change", (e) => { state.pickDate = e.target.value; pickTab(panel); });
     const rows = await get(`/api/staff/pickups?date=${state.pickDate}`);
-    panel.querySelector("#pl").innerHTML = rows.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>時段</th><th>儲位</th><th>商品</th><th>買家</th><th>狀態</th></tr></thead><tbody>
-      ${rows.map((r) => `<tr><td>${esc(r.pickup_slot.start)}–${esc(r.pickup_slot.end)}</td><td><strong>${esc(r.item.location?.code || "—")}</strong></td><td>${esc(r.item.title)}</td><td>${esc(r.buyer.name)}<div class="tiny muted">${esc(r.buyer.email)}</div></td><td>${resBadge(r.status)}</td></tr>`).join("")}
+    panel.querySelector("#pl").innerHTML = rows.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>時段</th><th>儲位</th><th>商品</th><th>買家</th><th>付款</th><th>狀態</th></tr></thead><tbody>
+      ${rows.map((r) => `<tr><td>${esc(r.pickup_slot.start)}–${esc(r.pickup_slot.end)}</td><td><strong>${esc(r.item.location?.code || "—")}</strong></td><td>${esc(r.item.title)}</td><td>${esc(r.buyer.name)}<div class="tiny muted">${esc(r.buyer.email)}</div></td><td>${payBadge(r.payment)}</td><td>${resBadge(r.status)}</td></tr>`).join("")}
       </tbody></table></div>` : `<div class="empty">${icon("ticket")}<p>${fmtDate(state.pickDate)} 沒有取貨預約</p></div>`;
   }
 

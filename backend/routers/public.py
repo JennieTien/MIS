@@ -6,8 +6,9 @@ from sqlalchemy.orm import Session
 
 from ..auth import get_current_user, get_current_user_optional, has_role
 from ..database import get_db
-from ..models import (Category, Item, ItemStatus as S, Notification, OpenDaySlot, User)
-from ..serializers import dt, item_out, openday_slot_out
+from ..models import (Category, Item, ItemStatus as S, Notification, OpenDaySlot, Reservation, ResStatus, User)
+from ..serializers import dt, item_out, openday_slot_out, reservation_out
+from ..services import dropoffs as dropoff_svc, payments
 from ..settings_store import all_settings
 
 router = APIRouter(prefix="/api", tags=["public"])
@@ -97,10 +98,59 @@ def mark_read(user: User = Depends(get_current_user), db: Session = Depends(get_
     return {"ok": True}
 
 
-@router.get("/openday/slots")
-def openday_slots(db: Session = Depends(get_db)):
+def _slots_with_usage(db: Session) -> list[dict]:
     slots = db.scalars(select(OpenDaySlot).order_by(OpenDaySlot.date, OpenDaySlot.start_time)).all()
-    from ..models import Reservation, ResStatus
     used = dict(db.execute(select(Reservation.pickup_slot_id, func.count()).where(Reservation.status.in_(ResStatus.OPEN))
                            .group_by(Reservation.pickup_slot_id)).all())
-    return [{**openday_slot_out(s), "booked": used.get(s.id, 0)} for s in slots]
+    return [{**openday_slot_out(s), "booked": used.get(s.id, 0), "ended": dropoff_svc.slot_ended(s)} for s in slots]
+
+
+@router.get("/openday/slots")
+def openday_slots(db: Session = Depends(get_db)):
+    return _slots_with_usage(db)
+
+
+@router.get("/openday")
+def openday_event(db: Session = Depends(get_db)):
+    """Open Day 活動頁（不需登入）：日期與時段由 Admin 設定，數量為即時統計。"""
+    s = all_settings(db)
+    slots = _slots_with_usage(db)
+    rows = db.execute(select(Item.listing_type, Item.status, func.count())
+                      .where(Item.status.in_([S.AVAILABLE, S.RESERVED, S.STORED]))
+                      .group_by(Item.listing_type, Item.status)).all()
+
+    def c(lt=None, st=None):
+        return sum(n for l, t, n in rows if (lt is None or l == lt) and (st is None or t == st))
+
+    upcoming = [x for x in slots if not x["ended"]]
+    return {
+        "name": s["open_day_name"], "location": s["open_day_location"], "intro": s.get("open_day_intro") or "",
+        "semester_start_date": s["semester_start_date"], "no_show_rule": s["no_show_rule"],
+        "reservation_limit": s["reservation_limit"],
+        "dates": sorted({x["date"] for x in slots}),
+        "slots": slots,
+        "capacity": {"total": sum(x["capacity"] for x in upcoming), "booked": sum(x["booked"] for x in upcoming)},
+        "stock": {"available": c(st=S.AVAILABLE), "reserved": c(st=S.RESERVED),
+                  "in_warehouse": c(), "donation_available": c("donate", S.AVAILABLE)},
+    }
+
+
+@router.get("/me/transactions")
+def my_transactions(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """交易紀錄：我買的（含捐贈領取）與我賣的。金額皆為模擬交易，沒有實際付款或撥款。"""
+    bought = db.scalars(select(Reservation).where(Reservation.buyer_id == user.id).order_by(Reservation.id.desc())).all()
+    sold = db.scalars(select(Reservation).join(Item).where(Item.seller_id == user.id).order_by(Reservation.id.desc())).all()
+
+    def row(r: Reservation, side: str) -> dict:
+        d = reservation_out(db, r, user)
+        if side == "sale":
+            d["buyer"] = {"name": r.buyer.name}  # 賣家只看到買家名稱
+            pay = d["payment"]
+            d["payout_label"] = ("免費捐贈，無款項" if not pay["required"] else
+                                 "模擬交易：平台未實際收款，也不會撥款" if pay["state"] == "paid" else pay["label"])
+        return d
+
+    purchases = [row(r, "buy") for r in bought]
+    paid = sum(p["payment"]["payment"]["amount"] for p in purchases if p["payment"]["state"] == "paid")
+    return {"is_mock": True, "note": "所有金額皆為模擬交易紀錄，尚未串接真實金流，沒有實際付款、收款或撥款。",
+            "purchases": purchases, "sales": [row(r, "sale") for r in sold], "mock_paid_total": paid}

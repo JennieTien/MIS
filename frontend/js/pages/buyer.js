@@ -1,5 +1,5 @@
 import { get } from "../api.js";
-import { countdownHTML, datesStrip, dims, esc, fmtDate, icon, locationText, price, resBadge, slotText, thumb } from "../ui.js";
+import { countdownHTML, datesStrip, dims, esc, fmtDate, icon, locationText, payBadge, price, resBadge, slotText, thumb } from "../ui.js";
 
 export async function render(view) {
   const [data, ov] = await Promise.all([get("/api/buyer/reservations"), get("/api/overview")]);
@@ -34,6 +34,7 @@ function row(r) {
         <dt>倉庫位置</dt><dd>${esc(locationText(it.location))}</dd>
         <dt>取貨時段</dt><dd>${r.pickup_slot ? slotText(r.pickup_slot) : '<span class="badge warn">尚未選擇</span>'}</dd>
         <dt>尺寸</dt><dd>${dims(it.dims)}</dd>
+        <dt>付款</dt><dd>${payBadge(r.payment)}</dd>
       </dl>
     </div>
     ${icon("chevR").replace("<svg", '<svg style="width:18px;flex:none;align-self:center;color:var(--muted)"')}
