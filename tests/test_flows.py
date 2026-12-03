@@ -6,13 +6,14 @@ from conftest import login, png_bytes
 # ---------- 登入與角色權限 ----------
 
 def test_login_requires_nccu_email(client):
-    r = client.post("/api/auth/register", json={"email": "someone@gmail.com", "password": "long-enough-password"})
+    r = client.post("/api/auth/request-code", json={"email": "someone@gmail.com"})
     assert r.status_code == 400
 
 
-def test_wrong_password_rejected(client):
-    r = client.post("/api/auth/login", json={"email": "wrongcode@g.nccu.edu.tw", "password": "incorrect-password"})
-    assert r.status_code == 401
+def test_wrong_code_rejected(client):
+    client.post("/api/auth/request-code", json={"email": "wrongcode@g.nccu.edu.tw"})
+    r = client.post("/api/auth/verify", json={"email": "wrongcode@g.nccu.edu.tw", "code": "000000x"})
+    assert r.status_code == 400
 
 
 def test_role_permissions(client, H):

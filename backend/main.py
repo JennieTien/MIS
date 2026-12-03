@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
-from .config import AI_PROVIDER, FRONTEND_DIR, UPLOAD_DIR
+from .config import AI_PROVIDER, DEV_MODE, FRONTEND_DIR, UPLOAD_DIR
 from .routers import admin, auth_routes, buyer, public, seller, staff
 from .seed import init_db
 
@@ -22,7 +22,7 @@ for r in (auth_routes.router, public.router, seller.router, buyer.router, staff.
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "ai_provider": AI_PROVIDER}
+    return {"ok": True, "dev_mode": DEV_MODE, "ai_provider": AI_PROVIDER}
 
 
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)

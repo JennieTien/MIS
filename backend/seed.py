@@ -6,7 +6,7 @@ DX_SEED_DEMO=1（預設）時另外建立四種角色的示範帳號與幾件已
 import os
 from datetime import date, timedelta
 
-from sqlalchemy import inspect, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .database import Base, engine, SessionLocal
@@ -42,11 +42,6 @@ DEMO_USERS = [
 
 def init_db(seed_demo: bool | None = None) -> None:
     Base.metadata.create_all(engine)
-    if "users" in inspect(engine).get_table_names():
-        columns = {column["name"] for column in inspect(engine).get_columns("users")}
-        if "password_hash" not in columns:
-            with engine.begin() as conn:
-                conn.exec_driver_sql("ALTER TABLE users ADD COLUMN password_hash VARCHAR(256)")
     if seed_demo is None:
         seed_demo = os.environ.get("DX_SEED_DEMO", "1") == "1"
     with SessionLocal() as db:
@@ -82,18 +77,13 @@ def seed_base(db: Session) -> None:
 
 
 def seed_demo_data(db: Session) -> None:
-    from .auth import hash_password
-
-    demo_password = os.environ.get("DX_DEMO_PASSWORD", "NCCU-demo-2026")
     users = {}
     for email, name, roles in DEMO_USERS:
         u = db.scalar(select(User).where(User.email == email))
         if not u:
-            u = User(email=email, name=name, roles=roles, password_hash=hash_password(demo_password))
+            u = User(email=email, name=name, roles=roles)
             db.add(u)
             db.flush()
-        elif not u.password_hash:
-            u.password_hash = hash_password(demo_password)
         users[email] = u
     if db.scalar(select(Item.id)):
         return

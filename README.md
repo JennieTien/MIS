@@ -25,12 +25,15 @@ python -m uvicorn backend.main:app --reload --port 8000
 | Seller + Buyer | seller.demo@g.nccu.edu.tw |
 | Buyer + Seller | buyer.demo@g.nccu.edu.tw |
 
-Email and password sign-in is enabled. See `AUTH_SETUP.md` for account and administrator setup.
+登入方式：輸入政大信箱 → 收 6 位數驗證碼 → 登入，不需要密碼。Dev 模式下（未設定 `SMTP_HOST`），驗證碼會印在後端 log，並在登入頁以「Dev 模式」標示顯示。任何 `@g.nccu.edu.tw` 信箱第一次登入時，會自動建立 Buyer + Seller 帳號。正式寄信設定見 `SMTP_SETUP.md`。
 
 ## 環境變數
 
 | 變數 | 預設 | 說明 |
 |---|---|---|
+| `DX_DEV_MODE` | `1` | `0` 時 API 不回傳驗證碼；未設定 SMTP 時寄送會失敗 |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURITY` / `SMTP_USER` / `SMTP_PASSWORD` / `SMTP_FROM` | — | 設定後改用 SMTP 寄送驗證碼 |
+| `DX_EMAIL_DOMAIN` | `g.nccu.edu.tw` | 允許登入的信箱網域 |
 | `DX_ADMIN_EMAILS` | `admin@g.nccu.edu.tw` | 首次登入即成為 Admin 的信箱（逗號分隔） |
 | `DX_AI_PROVIDER` | `demo` | `claude`：用 Claude（`claude-opus-5-5`）做外觀分析與文案潤飾，需要 `ANTHROPIC_API_KEY` |
 | `DX_SEED_DEMO` | `1` | 是否建立示範帳號與示範商品 |

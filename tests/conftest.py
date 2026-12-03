@@ -8,8 +8,10 @@ import pytest
 
 _tmp = tempfile.mkdtemp(prefix="dx_test_")
 os.environ["DX_DATA_DIR"] = _tmp
+os.environ["DX_DEV_MODE"] = "1"
 os.environ["DX_SEED_DEMO"] = "1"
 os.environ["DX_AI_PROVIDER"] = "demo"
+os.environ.pop("SMTP_HOST", None)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi.testclient import TestClient  # noqa: E402
@@ -29,10 +31,10 @@ _tokens: dict[str, str] = {}
 def login(client, email: str) -> dict:
     if email in _tokens:
         return {"Authorization": f"Bearer {_tokens[email]}"}
-    password = "NCCU-demo-2026"
-    r = client.post("/api/auth/login", json={"email": email, "password": password})
-    if r.status_code == 401:
-        r = client.post("/api/auth/register", json={"email": email, "password": password})
+    r = client.post("/api/auth/request-code", json={"email": email})
+    assert r.status_code == 200, r.text
+    code = r.json()["dev_code"]
+    r = client.post("/api/auth/verify", json={"email": email, "code": code})
     assert r.status_code == 200, r.text
     _tokens[email] = r.json()["token"]
     return {"Authorization": f"Bearer {_tokens[email]}"}

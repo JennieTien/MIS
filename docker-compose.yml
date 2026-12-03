@@ -4,9 +4,16 @@ services:
     restart: unless-stopped
     environment:
       DX_DATA_DIR: /app/data
+      DX_DEV_MODE: "0"
       DX_SEED_DEMO: "0"
       DX_ADMIN_EMAILS: ${DX_ADMIN_EMAILS:-admin@g.nccu.edu.tw}
       DX_EMAIL_DOMAIN: ${DX_EMAIL_DOMAIN:-g.nccu.edu.tw}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
     volumes:
       - dorm_exchange_data:/app/data
     ports:
