@@ -23,6 +23,9 @@ BOOTSTRAP_ADMINS = [e.strip().lower() for e in os.environ.get("DX_ADMIN_EMAILS",
 # AI 服務：demo（預設，規則式、明確標示非 AI）或 claude（需要 ANTHROPIC_API_KEY 或 ant auth login）
 AI_PROVIDER = os.environ.get("DX_AI_PROVIDER", "demo").lower()
 
+# 自動提醒的檢查間隔（分鐘）；0 = 不自動執行（仍可由 Admin 手動執行）
+REMINDER_INTERVAL_MIN = int(os.environ.get("DX_REMINDER_INTERVAL_MIN", "60"))
+
 TOKEN_TTL = timedelta(days=7)
 CODE_TTL = timedelta(minutes=10)
 TAIPEI = timezone(timedelta(hours=8))

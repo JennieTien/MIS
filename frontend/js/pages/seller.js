@@ -1,6 +1,6 @@
 import { get, post } from "../api.js";
 import { navigate } from "../app.js";
-import { FUNC_LABEL, GRADE_LABEL, confirmDialog, countdownHTML, dims, esc, fmtDate, icon, locationText, modal, price,
+import { FUNC_LABEL, GRADE_LABEL, confirmDialog, countdownHTML, datesStrip, dims, esc, fmtDate, icon, locationText, modal, price,
   run, slotText, statusBadge, thumb, toast } from "../ui.js";
 
 export async function render(view) {
@@ -11,6 +11,7 @@ export async function render(view) {
 
   view.innerHTML = `
     <h1 class="page-title">My Listings<span class="en">賣家中心・我的上架</span></h1>
+    ${datesStrip(ov)}
     <div class="countdowns" style="margin-top:0">
       <div class="countdown-card"><div class="k">距離退宿</div><div class="v">${countdownHTML(ov.move_out_date)}</div><div class="d">上架截止 ${fmtDate(ov.listing_deadline?.slice(0, 10))}</div></div>
       <div class="countdown-card"><div class="k">已上架 / 處理中</div><div class="v">${active.filter((i) => ["available", "reserved"].includes(i.status)).length}<small>件</small> / ${active.filter((i) => ["draft", "pending_inspection"].includes(i.status)).length}<small>件</small></div><div class="d">完成交付 ${active.filter((i) => ["sold", "picked_up"].includes(i.status)).length} 件</div></div>

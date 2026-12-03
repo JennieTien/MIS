@@ -17,7 +17,7 @@ from ..database import get_db
 from ..models import (AIAnalysis, Category, DropoffAppointment, DropoffSlot, Inspection, Item, ItemPhoto,
                       ItemStatus as S, Notification, StorageSlot, User, utcnow)
 from ..serializers import appointment_out, dropoff_slot_out, inspection_out, item_out
-from ..services import qr
+from ..services import dropoffs as dropoff_svc, qr
 from ..services.ai_copywriter import get_copywriter
 from ..services.ai_vision import get_vision_provider
 from ..settings_store import get_setting
@@ -231,7 +231,7 @@ def submit(item_id: int, user: User = Depends(seller_only), db: Session = Depend
 def withdraw(item_id: int, user: User = Depends(seller_only), db: Session = Depends(get_db)):
     item = own_item(db, item_id, user)
     sm.transition(db, item, S.DRAFT, user, "owner", "seller withdrew to edit")
-    _cancel_open_appointment(db, item)
+    dropoff_svc.cancel_open_appointment(db, item)
     db.commit()
     return item_out(db, item, user, detail=True)
 
@@ -242,7 +242,7 @@ def cancel_item(item_id: int, user: User = Depends(seller_only), db: Session = D
     if item.status == S.PENDING:
         sm._check_conditions(db, item, S.DRAFT)  # 已入庫報到者不可自行取消
     sm.transition(db, item, S.CANCELLED, user, "owner", "seller cancelled")
-    _cancel_open_appointment(db, item)
+    dropoff_svc.cancel_open_appointment(db, item)
     db.commit()
     return item_out(db, item, user, detail=True)
 
@@ -253,15 +253,6 @@ def accept_donation(item_id: int, user: User = Depends(seller_only), db: Session
     sm.transition(db, item, S.DONATION, user, "owner", "seller agreed to donate/recycle")
     db.commit()
     return item_out(db, item, user, detail=True)
-
-
-def _cancel_open_appointment(db: Session, item: Item):
-    a = db.scalar(select(DropoffAppointment).where(DropoffAppointment.item_id == item.id,
-                                                   DropoffAppointment.status == "booked"))
-    if a:
-        a.status = "cancelled"
-        qr.revoke_for(db, "dropoff", a.id)
-    item.planned_slot_id = None
 
 
 @router.get("/items")
@@ -288,8 +279,7 @@ def dropoff_slots(dorm_area: str, user: User = Depends(seller_only), db: Session
     used = dict(db.execute(select(DropoffAppointment.slot_id, func.count())
                            .where(DropoffAppointment.status.in_(["booked", "checked_in"]))
                            .group_by(DropoffAppointment.slot_id)).all())
-    today = datetime.now(TAIPEI).date()
-    return [{**dropoff_slot_out(s), "booked": used.get(s.id, 0), "past": s.date < today} for s in slots]
+    return [{**dropoff_slot_out(s), "booked": used.get(s.id, 0), "past": dropoff_svc.slot_ended(s)} for s in slots]
 
 
 class AppointmentCreate(BaseModel):
@@ -306,8 +296,8 @@ def book_dropoff(body: AppointmentCreate, user: User = Depends(seller_only), db:
     slot = db.scalar(select(DropoffSlot).where(DropoffSlot.id == body.slot_id).with_for_update())
     if not slot:
         raise HTTPException(404, "時段不存在")
-    if slot.date < datetime.now(TAIPEI).date():
-        raise HTTPException(400, "此時段已過")
+    if dropoff_svc.slot_ended(slot):
+        raise HTTPException(400, "此時段已結束，請選擇其他時段")
     exists = db.scalar(select(DropoffAppointment).where(DropoffAppointment.item_id == item.id,
                                                         DropoffAppointment.status.in_(["booked", "checked_in"])))
     if exists:

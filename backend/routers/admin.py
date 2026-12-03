@@ -11,9 +11,10 @@ from ..auth import ROLES, is_allowed_email, normalize_email, require_role, user_
 from ..config import TAIPEI
 from ..database import get_db
 from ..models import (AuditLog, Category, DropoffAppointment, DropoffSlot, Inspection, Item, ItemStatus as S,
-                      MockPayment, Notification, OpenDaySlot, Reservation, ResStatus, StorageSlot, User)
+                      MockPayment, Notification, OpenDaySlot, Reservation, ResStatus, StorageSlot, User, ReminderLog)
 from ..serializers import (dropoff_slot_out, dt, inspection_out, item_out, openday_slot_out, reservation_out, slot_out)
-from ..services import reservations as res_svc
+from ..services import dropoffs as dropoff_svc, reservations as res_svc
+from ..services.reminders import run_reminders
 from ..settings_store import SETTING_SPECS, all_settings, set_setting
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -39,6 +40,18 @@ def put_settings(body: dict, user: User = Depends(admin_only), db: Session = Dep
                 raise HTTPException(400, f"{SETTING_SPECS[k][1]} 日期格式錯誤")
         if k == "reservation_limit" and not (1 <= int(v) <= 20):
             raise HTTPException(400, "預訂上限需介於 1–20")
+        if k == "reminder_days_before" and not (1 <= int(v) <= 60):
+            raise HTTPException(400, "提醒天數需介於 1–60")
+    merged = {**all_settings(db), **body}
+    deadline, move_out, move_in = (merged.get(k) for k in ("listing_deadline", "move_out_date", "semester_start_date"))
+    def when(v):  # 沒有時區的值視為台灣時間，避免比較時出錯
+        d = datetime.fromisoformat(v)
+        return d if d.tzinfo else d.replace(tzinfo=TAIPEI)
+    if deadline and move_out and when(deadline) > when(move_out):
+        raise HTTPException(400, "上架截止時間不能晚於退宿日期")
+    if move_out and move_in and when(move_out) >= when(move_in):
+        raise HTTPException(400, "開學入宿日期必須晚於退宿日期")
+    for k, v in body.items():
         set_setting(db, k, v)
     sm.log(db, user, "settings_update", detail=", ".join(body.keys()))
     db.commit()
@@ -229,6 +242,59 @@ def gen_week(body: DropoffWeek, user: User = Depends(admin_only), db: Session = 
     return {"created": created}
 
 
+class DropoffSlotBody(BaseModel):
+    dorm_area: Literal["山上", "山下"]
+    date: date_cls
+    start_time: str = Field(pattern=r"^\d{2}:\d{2}$")
+    end_time: str = Field(pattern=r"^\d{2}:\d{2}$")
+    capacity: int = Field(default=30, ge=1, le=500)
+    location: str = Field(default="", max_length=100)
+
+
+class SlotPatch(BaseModel):
+    start_time: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
+    end_time: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
+    capacity: Optional[int] = Field(default=None, ge=1, le=1000)
+    location: Optional[str] = Field(default=None, max_length=100)
+
+
+def _apply_slot_patch(s, body: SlotPatch, booked: int) -> None:
+    """修改時段：名額不能低於已預約人數，結束時間必須晚於開始時間。"""
+    if body.capacity is not None and body.capacity < booked:
+        raise HTTPException(409, f"此時段已有 {booked} 人預約，名額不能少於 {booked}")
+    start = body.start_time or s.start_time
+    end = body.end_time or s.end_time
+    if end <= start:
+        raise HTTPException(400, "結束時間需晚於開始時間")
+    for k, v in body.model_dump(exclude_none=True).items():
+        setattr(s, k, v)
+
+
+@router.post("/dropoff-slots")
+def add_dropoff(body: DropoffSlotBody, user: User = Depends(admin_only), db: Session = Depends(get_db)):
+    if body.end_time <= body.start_time:
+        raise HTTPException(400, "結束時間需晚於開始時間")
+    s = DropoffSlot(dorm_area=body.dorm_area, date=body.date, start_time=body.start_time, end_time=body.end_time,
+                    capacity=body.capacity, location=body.location or f"{body.dorm_area}宿舍地下室")
+    db.add(s)
+    sm.log(db, user, "dropoff_slot_create", detail=f"{body.date} {body.start_time} {body.dorm_area}")
+    db.commit()
+    return {**dropoff_slot_out(s), "booked": 0}
+
+
+@router.patch("/dropoff-slots/{sid}")
+def edit_dropoff(sid: int, body: SlotPatch, user: User = Depends(admin_only), db: Session = Depends(get_db)):
+    s = db.scalar(select(DropoffSlot).where(DropoffSlot.id == sid).with_for_update())
+    if not s:
+        raise HTTPException(404, "時段不存在")
+    booked = db.scalar(select(func.count()).select_from(DropoffAppointment).where(
+        DropoffAppointment.slot_id == sid, DropoffAppointment.status.in_(["booked", "checked_in"]))) or 0
+    _apply_slot_patch(s, body, booked)
+    sm.log(db, user, "dropoff_slot_update", detail=f"slot {sid}: {body.model_dump(exclude_none=True)}")
+    db.commit()
+    return {**dropoff_slot_out(s), "booked": booked}
+
+
 @router.delete("/dropoff-slots/{sid}")
 def del_dropoff(sid: int, user: User = Depends(admin_only), db: Session = Depends(get_db)):
     s = db.get(DropoffSlot, sid)
@@ -276,6 +342,19 @@ def add_openday(body: OpenDayBody, user: User = Depends(admin_only), db: Session
     return openday_slot_out(s)
 
 
+@router.patch("/openday-slots/{sid}")
+def edit_openday(sid: int, body: SlotPatch, user: User = Depends(admin_only), db: Session = Depends(get_db)):
+    s = db.scalar(select(OpenDaySlot).where(OpenDaySlot.id == sid).with_for_update())
+    if not s:
+        raise HTTPException(404, "時段不存在")
+    booked = db.scalar(select(func.count()).select_from(Reservation).where(
+        Reservation.pickup_slot_id == sid, Reservation.status.in_(ResStatus.OPEN))) or 0
+    _apply_slot_patch(s, body, booked)
+    sm.log(db, user, "openday_slot_update", detail=f"slot {sid}: {body.model_dump(exclude_none=True)}")
+    db.commit()
+    return {**openday_slot_out(s), "booked": booked}
+
+
 @router.delete("/openday-slots/{sid}")
 def del_openday(sid: int, user: User = Depends(admin_only), db: Session = Depends(get_db)):
     s = db.get(OpenDaySlot, sid)
@@ -319,7 +398,11 @@ def set_status(item_id: int, body: StatusBody, user: User = Depends(admin_only),
         raise HTTPException(409, "已預訂商品請從訂單管理取消或標記未取貨")
     sm.transition(db, item, body.to, user, "admin", body.reason or "admin action")
     if body.to == S.CANCELLED:
+        # 同步作廢尚未報到的入庫預約與 QR Code，釋放時段名額與儲位
+        dropoff_svc.cancel_open_appointment(db, item)
         item.storage_slot_id = None
+        db.add(Notification(user_id=item.seller_id, title="商品已由管理員取消",
+                            body=f"「{item.title}」已取消。{body.reason}".strip()))
     db.commit()
     return item_out(db, item, user)
 
@@ -384,6 +467,21 @@ def notify(body: NotifyBody, user: User = Depends(admin_only), db: Session = Dep
     db.add(Notification(user_id=target.id if target else None, title=body.title, body=body.body))
     db.commit()
     return {"ok": True}
+
+
+@router.get("/reminders")
+def reminder_log(user: User = Depends(admin_only), db: Session = Depends(get_db)):
+    rows = db.scalars(select(ReminderLog).order_by(ReminderLog.id.desc()).limit(200)).all()
+    return [{"id": r.id, "kind": r.kind, "ref_key": r.ref_key, "user_id": r.user_id, "created_at": dt(r.created_at)} for r in rows]
+
+
+@router.post("/reminders/run")
+def reminders_run(user: User = Depends(admin_only), db: Session = Depends(get_db)):
+    """立即檢查並發送提醒（平常由背景排程自動執行；已發過的不會重複發送）。"""
+    sent = run_reminders(db)
+    sm.log(db, user, "reminders_run", detail=str(sent))
+    db.commit()
+    return sent
 
 
 @router.get("/payments")

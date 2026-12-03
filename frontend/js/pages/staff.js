@@ -1,8 +1,8 @@
 import { get, post } from "../api.js";
-import { DIMS_SOURCE, FUNC_STATUS, USAGE, ACCESSORIES, dims, esc, fmtDate, icon, locationText, price, resBadge, run,
+import { DIMS_SOURCE, FUNC_STATUS, USAGE, ACCESSORIES, dims, esc, fmtDate, fmtDateTime, icon, locationText, modal, price, resBadge, run,
   slotText, statusBadge, thumb, toast } from "../ui.js";
 
-const TABS = [["scan", "掃描 QR Code"], ["dropoff", "入庫預約"], ["pickup", "Open Day 取貨"], ["slots", "儲位"], ["walkin", "現場現貨"]];
+const TABS = [["scan", "掃描 QR Code"], ["dropoff", "入庫預約"], ["inventory", "倉儲庫存"], ["slots", "儲位"], ["pickup", "Open Day 取貨"], ["walkin", "現場現貨"]];
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 
 export async function render(view) {
@@ -16,7 +16,7 @@ export async function render(view) {
       <div id="panel"></div>`;
     view.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => { tab = b.dataset.tab; stop(); drawTabs(); }));
     const panel = view.querySelector("#panel");
-    ({ scan: scanTab, dropoff: dropTab, pickup: pickTab, slots: slotTab, walkin: walkTab })[tab](panel);
+    ({ scan: scanTab, dropoff: dropTab, inventory: invTab, pickup: pickTab, slots: slotTab, walkin: walkTab })[tab](panel);
   };
   const stop = () => { if (stopCam) { stopCam(); stopCam = null; } };
 
@@ -100,7 +100,7 @@ export async function render(view) {
           ${[["A", "A 近全新"], ["B", "B 良好"], ["C", "C 痕跡明顯"]].map(([k, l]) => `<button type="button" class="choice" data-v="${k}">${l}</button>`).join("")}</div></div>
         <div class="field"><label for="sl">倉庫儲位</label><select id="sl" class="select"><option value="">選擇儲位</option>
           ${slots.map((s) => `<option value="${s.id}" ${s.planned_item_id === it.id ? "selected" : ""}>${esc(s.code)}・${esc(s.area)}${s.planned_item_id === it.id ? "（預計）" : ""}</option>`).join("")}</select></div>
-        <div class="field"><label for="nt">備註</label><input id="nt" class="input" placeholder="品管備註"></div>
+        <div class="field"><label for="nt">備註／未通過原因</label><input id="nt" class="input" maxlength="500" placeholder="未通過時必填，賣家會收到這段說明"></div>
         <div class="field"><div class="label">未通過時建議</div><select id="sg" class="select"><option value="">—</option><option value="donate">改為捐贈</option><option value="recycle">環保回收</option><option value="return">請賣家取回</option></select></div>
         <div class="row"><button class="btn ok grow" id="pass">品管通過・入庫上架</button><button class="btn danger" id="fail">未通過</button></div>
       </div>`;
@@ -111,6 +111,7 @@ export async function render(view) {
     const submit = (result) => async () => {
       const f = ft();
       if (elec && !f) throw new Error("請記錄功能測試結果（未測試請選 Not Tested）");
+      if (result === "fail" && !$("#nt").value.trim()) { $("#nt").focus(); throw new Error("品管未通過請填寫原因"); }
       const body = { length_cm: +$("#i-length").value || null, width_cm: +$("#i-width").value || null, height_cm: +$("#i-height").value || null,
         photos_match: $("#pm").checked, function_test: f, test_notes: $("#tn")?.value || "", grade: gr(), result,
         notes: $("#nt").value, suggestion: $("#sg").value || null, storage_slot_id: +$("#sl").value || null };
@@ -159,6 +160,48 @@ export async function render(view) {
       area.innerHTML = `<div class="card" style="margin-top:14px">${itemInfo(a.item)}</div><div id="f"></div>`;
       inspectionForm(area.querySelector("#f"), a.item);
       area.scrollIntoView({ behavior: "smooth" });
+    }));
+  }
+
+  // ---------- 倉儲庫存 ----------
+  async function invTab(panel) {
+    state.inv ||= { zone: "", status: "", q: "" };
+    const f = state.inv;
+    const p = new URLSearchParams();
+    if (f.zone) p.set("zone", f.zone);
+    if (f.status) p.set("status", f.status);
+    if (f.q) p.set("q", f.q);
+    const rows = await get(`/api/staff/inventory?${p}`);
+    const opt = (v, l, cur) => `<option value="${v}" ${v === cur ? "selected" : ""}>${l}</option>`;
+    panel.innerHTML = `<div class="row wrap" style="margin-bottom:12px;gap:8px">
+        <select class="select" id="iz" style="max-width:140px">${opt("", "全部宿舍", f.zone)}${opt("山上", "山上", f.zone)}${opt("山下", "山下", f.zone)}</select>
+        <select class="select" id="is" style="max-width:160px">${opt("", "全部在庫狀態", f.status)}${opt("stored", "已入庫（未上架）", f.status)}${opt("available", "可預訂", f.status)}${opt("reserved", "已預訂", f.status)}</select>
+        <input class="input" id="iq" placeholder="搜尋商品名稱" value="${esc(f.q)}" style="max-width:220px">
+        <span class="small muted">共 ${rows.length} 件</span></div>
+      ${rows.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>儲位</th><th>商品</th><th>狀態</th><th>入庫時間</th><th>預訂／取貨</th><th></th></tr></thead><tbody>
+        ${rows.map((it) => `<tr><td><strong>${esc(it.location?.code || "—")}</strong><div class="tiny muted">${esc(it.location?.area || "")}</div></td>
+          <td><a href="#/item/${it.id}">${esc(it.title)}</a><div class="tiny muted">${price(it)}・${esc(it.seller_email)}</div></td>
+          <td>${statusBadge(it.status)}</td><td class="small">${fmtDateTime(it.stored_at)}</td>
+          <td class="small">${it.reservation ? `${esc(it.reservation.buyer)}<div class="tiny muted">${slotText(it.reservation.pickup_slot)}</div>` : "—"}</td>
+          <td><button class="btn ghost sm" data-move="${it.id}">移動儲位</button></td></tr>`).join("")}</tbody></table></div>`
+        : `<div class="empty">${icon("box")}<p>沒有符合條件的在庫商品</p></div>`}`;
+    const $ = (s) => panel.querySelector(s);
+    $("#iz").addEventListener("change", (e) => { f.zone = e.target.value; invTab(panel); });
+    $("#is").addEventListener("change", (e) => { f.status = e.target.value; invTab(panel); });
+    let t;
+    $("#iq").addEventListener("input", (e) => { clearTimeout(t); t = setTimeout(() => { f.q = e.target.value.trim(); invTab(panel); }, 400); });
+    panel.querySelectorAll("[data-move]").forEach((b) => b.addEventListener("click", async () => {
+      const it = rows.find((x) => String(x.id) === b.dataset.move);
+      const free = (await get(`/api/staff/storage-slots${it.location?.zone ? `?zone=${encodeURIComponent(it.location.zone)}` : ""}`))
+        .filter((s) => !s.item_id && !s.planned_item_id);
+      modal(`<h3>移動儲位</h3><p class="small muted">「${esc(it.title)}」目前在 <strong>${esc(it.location?.code || "—")}</strong>。${it.reservation ? "已預訂的買家會收到儲位變更通知。" : ""}</p>
+        <div class="field"><label for="mv-slot">新儲位</label><select class="select" id="mv-slot">${free.map((s) => `<option value="${s.id}">${esc(s.code)}・${esc(s.area)}</option>`).join("")}</select></div>
+        <div class="field"><label for="mv-r">原因（選填）</label><input class="input" id="mv-r" maxlength="200"></div>
+        <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn ghost" data-close>取消</button><button class="btn" id="mv-ok" ${free.length ? "" : "disabled"}>確認移動</button></div>`,
+      (m, close) => m.querySelector("#mv-ok").addEventListener("click", (e) => run(e.currentTarget, async () => {
+        const r = await post(`/api/staff/items/${it.id}/relocate`, { storage_slot_id: +m.querySelector("#mv-slot").value, reason: m.querySelector("#mv-r").value.trim() });
+        close(); toast(`已移至 ${r.location?.code}`); invTab(panel);
+      })));
     }));
   }
 

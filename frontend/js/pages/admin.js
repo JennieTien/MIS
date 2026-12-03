@@ -10,6 +10,19 @@ const table = (heads, rows) => rows.length
   ? `<div class="table-wrap"><table class="data"><thead><tr>${heads.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`
   : `<div class="empty">${icon("box")}<p>沒有資料</p></div>`;
 
+// 時段名額：表格內直接修改（後端會拒絕低於已預約人數的值）
+const capCell = (s) => `<div class="row" style="gap:6px;flex-wrap:nowrap"><span>${s.booked} /</span>
+  <input class="input" type="number" min="${Math.max(1, s.booked)}" value="${s.capacity}" data-cap="${s.id}" style="width:80px" aria-label="名額上限">
+  <button class="btn ghost sm" data-cap-save="${s.id}">更新</button></div>`;
+function bindCap(p, base, reload) {
+  p.querySelectorAll("[data-cap-save]").forEach((b) => b.addEventListener("click", () => run(b, async () => {
+    const v = +p.querySelector(`[data-cap="${b.dataset.capSave}"]`).value;
+    await patch(`${base}/${b.dataset.capSave}`, { capacity: v });
+    toast("名額已更新"); reload();
+  })));
+}
+const KIND_LABEL = { listing: "上架截止（全體）", dropoff_missing: "尚未預約入庫", dropoff_day: "明天入庫", pickup: "開學前確認預訂" };
+
 // datetime-local <-> ISO(+08:00)
 const toLocal = (iso) => (iso ? iso.slice(0, 16) : "");
 const fromLocal = (v) => (v ? `${v}:00+08:00` : "");
@@ -54,8 +67,28 @@ const PANELS = {
       </div>
       <div class="field"><label>未取貨處理規則（顯示給買家）</label><input class="input" id="no_show_rule" value="${esc(v.no_show_rule)}"></div>
       <label class="row small"><input type="checkbox" id="show_full_location" ${v.show_full_location ? "checked" : ""}> 對尚未預訂的買家公開完整儲位編號</label>
-      <p class="tiny muted">時間以台灣時間（UTC+8）儲存。</p>
-      <button class="btn" id="save">儲存設定</button></div>`;
+      <div class="form-grid two">
+        <label class="row small"><input type="checkbox" id="reminders_enabled" ${v.reminders_enabled ? "checked" : ""}> 自動發送站內提醒</label>
+        <div class="field"><label>重要日期前幾天開始提醒</label><input class="input" type="number" min="1" max="60" id="reminder_days_before" value="${v.reminder_days_before ?? 7}"></div>
+      </div>
+      <p class="tiny muted">時間以台灣時間（UTC+8）儲存。上架截止須早於退宿日，開學入宿須晚於退宿日。</p>
+      <button class="btn" id="save">儲存設定</button></div>
+    <div class="card stack" style="margin-top:14px">
+      <div class="row between"><div class="card-title">自動提醒</div><button class="btn ghost sm" id="rem-run">立即檢查並發送</button></div>
+      <p class="small muted" style="margin:0">系統每小時檢查一次：上架截止前提醒全體同學、退宿前提醒尚未預約入庫的賣家、入庫前一天提醒賣家、開學前提醒買家確認預訂。每則提醒只會發送一次。</p>
+      <div id="rem-log"></div></div>`;
+    const drawLog = async () => {
+      const logs = await get("/api/admin/reminders");
+      p.querySelector("#rem-log").innerHTML = table(["時間", "類型", "對象"], logs.slice(0, 20).map((r) =>
+        `<tr><td class="small">${fmtDateTime(r.created_at)}</td><td>${esc(KIND_LABEL[r.kind] || r.kind)}</td><td>${r.user_id ? `使用者 #${r.user_id}` : "全體"}</td></tr>`));
+    };
+    drawLog();
+    p.querySelector("#rem-run").addEventListener("click", (e) => run(e.currentTarget, async () => {
+      const r = await post("/api/admin/reminders/run", {});
+      const n = r.listing + r.dropoff_missing + r.dropoff_day + r.pickup;
+      toast(r.enabled === false ? "自動提醒已關閉" : n ? `已發送 ${n} 則提醒` : "目前沒有需要發送的提醒");
+      drawLog();
+    }));
     p.querySelector("#save").addEventListener("click", (e) => run(e.currentTarget, async () => {
       const g = (id) => p.querySelector("#" + id);
       await put("/api/admin/settings", {
@@ -63,6 +96,7 @@ const PANELS = {
         semester_start_date: fromLocal(g("semester_start_date").value), reservation_limit: +g("reservation_limit").value,
         open_day_name: g("open_day_name").value, open_day_location: g("open_day_location").value,
         no_show_rule: g("no_show_rule").value, show_full_location: g("show_full_location").checked,
+        reminders_enabled: g("reminders_enabled").checked, reminder_days_before: +g("reminder_days_before").value,
       });
       toast("設定已儲存");
       reload();
@@ -78,7 +112,7 @@ const PANELS = {
         <div class="field"><label>人數上限</label><input class="input" type="number" id="c" value="40" min="1"></div>
         <div class="field" style="grid-column:span 2"><label>地點</label><input class="input" id="l" placeholder="例如：自強十舍地下室交誼廳"></div></div>
       <button class="btn" id="add">新增時段</button></div>
-      <div style="margin-top:14px">${table(["日期", "時段", "地點", "已預約 / 上限", ""], slots.map((s) => `<tr><td>${fmtDate(s.date)}</td><td>${esc(s.start)}–${esc(s.end)}</td><td>${esc(s.location)}</td><td>${s.booked} / ${s.capacity}</td>
+      <div style="margin-top:14px">${table(["日期", "時段", "地點", "已預約 / 上限", ""], slots.map((s) => `<tr><td>${fmtDate(s.date)}</td><td>${esc(s.start)}–${esc(s.end)}</td><td>${esc(s.location)}</td><td>${capCell(s)}</td>
         <td><button class="btn ghost sm" data-del="${s.id}">刪除</button></td></tr>`))}</div>`;
     const g = (id) => p.querySelector("#" + id);
     g("add").addEventListener("click", (e) => run(e.currentTarget, async () => {
@@ -87,6 +121,7 @@ const PANELS = {
       toast("已新增"); reload();
     }));
     p.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => run(b, async () => { await del(`/api/admin/openday-slots/${b.dataset.del}`); reload(); })));
+    bindCap(p, "/api/admin/openday-slots", reload);
   },
 
   async dropoff(p, reload) {
@@ -99,8 +134,16 @@ const PANELS = {
         <div class="field"><label>山上投遞地點</label><input class="input" id="lu" value="山上宿舍地下室"></div>
         <div class="field"><label>山下投遞地點</label><input class="input" id="ld" value="山下宿舍地下室"></div></div>
       <button class="btn" id="gen">產生時段</button></div>
+      <div class="card stack" style="margin-top:14px"><div class="card-title">新增單一入庫時段</div>
+      <div class="form-grid three"><div class="field"><label>宿舍</label><select class="select" id="oa"><option>山上</option><option>山下</option></select></div>
+        <div class="field"><label>日期</label><input class="input" type="date" id="od"></div>
+        <div class="field"><label>人數上限</label><input class="input" type="number" id="oc" value="30" min="1"></div>
+        <div class="field"><label>開始</label><input class="input" type="time" id="os" value="12:00"></div>
+        <div class="field"><label>結束</label><input class="input" type="time" id="oe" value="13:00"></div>
+        <div class="field"><label>地點</label><input class="input" id="ol" placeholder="留白則為「宿舍地下室」"></div></div>
+      <button class="btn" id="one">新增時段</button></div>
       <div class="section-head"><h2>入庫時段</h2></div>
-      ${table(["日期", "宿舍", "時段", "地點", "已預約 / 上限", ""], slots.map((s) => `<tr><td>${fmtDate(s.date)}</td><td>${esc(s.dorm_area)}</td><td>${esc(s.start)}–${esc(s.end)}</td><td>${esc(s.location)}</td><td>${s.booked} / ${s.capacity}</td>
+      ${table(["日期", "宿舍", "時段", "地點", "已預約 / 上限", ""], slots.map((s) => `<tr><td>${fmtDate(s.date)}</td><td>${esc(s.dorm_area)}</td><td>${esc(s.start)}–${esc(s.end)}</td><td>${esc(s.location)}</td><td>${capCell(s)}</td>
         <td><button class="btn ghost sm" data-del="${s.id}">刪除</button></td></tr>`))}
       <div class="section-head"><h2>入庫預約</h2></div>
       ${table(["#", "商品", "賣家", "時段", "狀態"], appts.map((a) => `<tr><td>${a.id}</td><td>${esc(a.item_title)}</td><td>${esc(a.seller)}</td><td>${slotText(a.slot)}・${esc(a.slot.dorm_area)}</td>
@@ -113,6 +156,13 @@ const PANELS = {
       toast(`已產生 ${r.created} 個時段`); reload();
     }));
     p.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => run(b, async () => { await del(`/api/admin/dropoff-slots/${b.dataset.del}`); reload(); })));
+    g("one").addEventListener("click", (e) => run(e.currentTarget, async () => {
+      if (!g("od").value) throw new Error("請選擇日期");
+      await post("/api/admin/dropoff-slots", { dorm_area: g("oa").value, date: g("od").value, start_time: g("os").value,
+        end_time: g("oe").value, capacity: +g("oc").value, location: g("ol").value.trim() });
+      toast("已新增時段"); reload();
+    }));
+    bindCap(p, "/api/admin/dropoff-slots", reload);
   },
 
   async slots(p, reload) {

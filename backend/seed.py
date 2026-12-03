@@ -19,9 +19,11 @@ DEFAULT_SETTINGS = {
     "listing_deadline": "2027-06-18T23:59:00+08:00",
     "reservation_limit": 3,
     "show_full_location": False,
-    "open_day_name": "NCCU 宿續 Open Day",
+    "open_day_name": "NCCU Dorm Market Open Day",
     "open_day_location": "自強十舍地下室交誼廳",
     "no_show_rule": "Open Day 結束後仍未取貨的預訂，由管理員取消並重新釋出商品。",
+    "reminders_enabled": True,
+    "reminder_days_before": 7,
 }
 
 # (名稱, 代碼, 是否電器, 參考價, 分區)。參考價只是管理員可調整的初始值；None = 不提供建議價，不虛構行情
@@ -60,8 +62,12 @@ def migrate(db: Session) -> None:
             else:  # 只在這次升級時補上規格要求的新類別；之後由 Admin 管理
                 db.add(Category(name=name, slug=slug, is_electric=elec, reference_price=ref, section=section, sort=i))
     # 修正改名時留下的重複字樣（只有仍是舊預設值時才改，不覆蓋 Admin 自訂的名稱）
-    if get_setting(db, "open_day_name") == "NCCU NCCU Dorm Market Open Day":
+    if get_setting(db, "open_day_name") in ("NCCU NCCU Dorm Market Open Day", "NCCU 宿續 Open Day"):
         set_setting(db, "open_day_name", DEFAULT_SETTINGS["open_day_name"])
+    # 示範工作人員帳號仍是舊預設名稱時一併更新（不改使用者自己設定的名字）
+    staff = db.scalar(select(User).where(User.email == "staff@g.nccu.edu.tw"))
+    if staff and staff.name in ("NCCU Dorm Market工作人員", "NCCU Dorm Exchange 工作人員"):
+        staff.name = "NCCU Dorm Market 工作人員"
     db.flush()
 
 

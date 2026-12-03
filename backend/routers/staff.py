@@ -4,6 +4,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import state_machine as sm
@@ -12,7 +13,7 @@ from ..config import TAIPEI
 from ..database import get_db
 from ..models import (DropoffAppointment, DropoffSlot, Inspection, Item, ItemStatus as S, Notification,
                       OpenDaySlot, Reservation, ResStatus, StorageSlot, User, utcnow)
-from ..serializers import appointment_out, inspection_out, item_out, reservation_out, slot_out
+from ..serializers import appointment_out, inspection_out, item_out, openday_slot_out, reservation_out, slot_out
 from ..services import qr
 from ..services import reservations as res_svc
 
@@ -90,7 +91,7 @@ class InspectionBody(BaseModel):
     test_notes: str = ""
     grade: Optional[Literal["A", "B", "C"]] = None
     result: Literal["pass", "fail"]
-    notes: str = ""
+    notes: str = Field(default="", max_length=500)
     suggestion: Optional[Literal["donate", "recycle", "return"]] = None
     storage_slot_id: Optional[int] = None
 
@@ -108,6 +109,8 @@ def inspect(item_id: int, body: InspectionBody, user: User = Depends(staff_only)
         raise HTTPException(400, "電器商品必須記錄功能測試結果（可標記為 Not Tested）")
     if not item.is_electric:
         body.function_test = "not_applicable"
+    if body.result == "fail" and not body.notes.strip():
+        raise HTTPException(400, "品管未通過必須填寫原因，賣家會收到通知")
     if body.result == "pass":
         if not body.grade:
             raise HTTPException(400, "通過品管必須給定外觀等級")
@@ -115,9 +118,10 @@ def inspect(item_id: int, body: InspectionBody, user: User = Depends(staff_only)
             raise HTTPException(400, "通過品管必須分配倉庫儲位")
         if not all([body.length_cm, body.width_cm, body.height_cm]):
             raise HTTPException(400, "請確認商品實際尺寸")
-        slot = db.get(StorageSlot, body.storage_slot_id)
+        # 鎖定儲位列，避免兩位工作人員同時把商品放進同一個儲位
+        slot = db.scalar(select(StorageSlot).where(StorageSlot.id == body.storage_slot_id).with_for_update())
         if not slot or not slot.active:
-            raise HTTPException(400, "儲位不存在")
+            raise HTTPException(400, "儲位不存在或已停用")
         occupied = db.scalar(select(Item.id).where(Item.storage_slot_id == slot.id, Item.status.in_(list(S.IN_WAREHOUSE))))
         if occupied:
             raise HTTPException(409, f"儲位 {slot.code} 已有商品")
@@ -145,10 +149,15 @@ def inspect(item_id: int, body: InspectionBody, user: User = Depends(staff_only)
         item.function_test = body.function_test
         item.planned_slot_id = None
         sm.transition(db, item, S.REJECTED, user, "staff", f"inspection {ins.id} failed: {body.notes}")
-        tip = {"donate": "建議改為捐贈", "recycle": "建議環保回收", "return": "請賣家取回"}.get(body.suggestion or "", "")
+        tip = {"donate": "建議改為捐贈。", "recycle": "建議環保回收。", "return": "請賣家取回。"}.get(body.suggestion or "", "")
         db.add(Notification(user_id=item.seller_id, title="品管未通過",
-                            body=f"「{item.title}」未通過品管。{body.notes} {tip}".strip()))
-    db.commit()
+                            body=f"「{item.title}」未通過品管。原因：{body.notes.strip()}。{tip}"
+                                 "請到「我的上架」選擇改為捐贈／回收，或取消刊登後取回。".strip()))
+    try:
+        db.commit()
+    except IntegrityError:  # 資料庫唯一索引：儲位剛被其他商品使用
+        db.rollback()
+        raise HTTPException(409, "此儲位剛被其他商品使用，請重新選擇")
     return {"inspection": inspection_out(ins), "item": item_out(db, item, user, detail=True)}
 
 
@@ -173,6 +182,63 @@ def storage_slots(zone: Optional[str] = None, user: User = Depends(staff_only), 
     planned = dict(db.execute(select(Item.planned_slot_id, Item.id).where(Item.planned_slot_id.is_not(None),
                                                                           Item.status == S.PENDING)).all())
     return [{**slot_out(s), "item_id": occ.get(s.id), "planned_item_id": planned.get(s.id)} for s in slots]
+
+
+# ---------- 倉儲庫存 ----------
+@router.get("/inventory")
+def inventory(zone: Optional[str] = None, status: Optional[str] = None, q: Optional[str] = None,
+              user: User = Depends(staff_only), db: Session = Depends(get_db)):
+    """倉庫中的商品（已入庫、可預訂、已預訂）：儲位、入庫時間、狀態與預訂／取貨資訊。"""
+    statuses = [x for x in (status or "").split(",") if x in S.IN_WAREHOUSE] or list(S.IN_WAREHOUSE)
+    stmt = select(Item).join(StorageSlot, Item.storage_slot_id == StorageSlot.id).where(Item.status.in_(statuses))
+    if zone:
+        stmt = stmt.where(StorageSlot.zone == zone)
+    if q:
+        stmt = stmt.where(Item.title.like(f"%{q.strip()}%"))
+    out = []
+    for it in db.scalars(stmt.order_by(StorageSlot.code)):
+        d = item_out(db, it, user)
+        r = db.scalar(select(Reservation).where(Reservation.item_id == it.id, Reservation.status.in_(ResStatus.OPEN)))
+        d["reservation"] = None if not r else {
+            "id": r.id, "status": r.status, "buyer": r.buyer.name, "buyer_email": r.buyer.email,
+            "pickup_slot": openday_slot_out(r.pickup_slot), "channel": r.channel}
+        d["seller_email"] = it.seller.email
+        out.append(d)
+    return out
+
+
+class RelocateBody(BaseModel):
+    storage_slot_id: int
+    reason: str = Field(default="", max_length=200)
+
+
+@router.post("/items/{item_id}/relocate")
+def relocate(item_id: int, body: RelocateBody, user: User = Depends(staff_only), db: Session = Depends(get_db)):
+    """移動倉庫中商品的儲位；目標儲位必須啟用且空著。"""
+    item = db.scalar(select(Item).where(Item.id == item_id).with_for_update())
+    if not item or item.status not in S.IN_WAREHOUSE or not item.storage_slot_id:
+        raise HTTPException(409, "只有倉庫中的商品可以移動儲位")
+    slot = db.scalar(select(StorageSlot).where(StorageSlot.id == body.storage_slot_id).with_for_update())
+    if not slot or not slot.active:
+        raise HTTPException(400, "儲位不存在或已停用")
+    if slot.id == item.storage_slot_id:
+        raise HTTPException(400, "商品已在此儲位")
+    if db.scalar(select(Item.id).where(Item.storage_slot_id == slot.id, Item.status.in_(list(S.IN_WAREHOUSE)))):
+        raise HTTPException(409, f"儲位 {slot.code} 已有商品")
+    old = item.storage_slot.code if item.storage_slot else "—"
+    item.storage_slot_id = slot.id
+    sm.log(db, user, "relocate", item.id, detail=f"{old} → {slot.code} {body.reason}".strip())
+    r = db.scalar(select(Reservation).where(Reservation.item_id == item.id, Reservation.status.in_(ResStatus.OPEN)))
+    if r:
+        db.add(Notification(user_id=r.buyer_id, title="商品儲位已更新",
+                            body=f"您預訂的「{item.title}」已移至儲位 {slot.code}（{slot.area}），取貨時請以新儲位為準。"))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "此儲位剛被其他商品使用，請重新選擇")
+    db.refresh(item)
+    return item_out(db, item, user, detail=True)
 
 
 @router.post("/pickups/{rid}/handover")

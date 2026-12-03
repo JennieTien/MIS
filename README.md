@@ -39,6 +39,7 @@ python -m uvicorn backend.main:app --reload --port 8000
 | `DX_AI_PROVIDER` | `demo` | `claude`：用 Claude（`claude-opus-5-5`）做外觀分析與文案潤飾，需要 `ANTHROPIC_API_KEY` |
 | `DX_SEED_DEMO` | `1` | 是否建立示範帳號與示範商品 |
 | `DX_DATA_DIR` | `./data` | 資料庫與上傳檔案的位置 |
+| `DX_REMINDER_INTERVAL_MIN` | `60` | 自動提醒的檢查間隔（分鐘）；`0` 表示只由 Admin 手動執行 |
 | `DX_DATABASE_URL`（或 `DATABASE_URL`） | SQLite | 例：`postgresql://user:pass@host:5432/dbname`，設定後改用 PostgreSQL |
 
 ## 商品狀態機（`backend/state_machine.py`）

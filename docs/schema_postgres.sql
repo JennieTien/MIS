@@ -184,6 +184,18 @@ CREATE TABLE qr_tokens (
 
 CREATE UNIQUE INDEX ix_qr_tokens_token ON qr_tokens (token);
 
+CREATE TABLE reminder_logs (
+	id SERIAL NOT NULL, 
+	kind VARCHAR(30) NOT NULL, 
+	ref_key VARCHAR(120) NOT NULL, 
+	user_id INTEGER, 
+	created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL, 
+	PRIMARY KEY (id), 
+	FOREIGN KEY(user_id) REFERENCES users (id)
+);
+
+CREATE UNIQUE INDEX uq_reminder_kind_key ON reminder_logs (kind, ref_key);
+
 CREATE TABLE ai_analyses (
 	id SERIAL NOT NULL, 
 	item_id INTEGER NOT NULL, 

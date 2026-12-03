@@ -50,7 +50,7 @@ def item_out(db: Session, item: Item, viewer: User | None = None, detail: bool =
         "cover": next((p["url"] for p in photos if p["kind"] == "photo"), None),
         "location": slot_out(item.storage_slot, full),
         "is_owner": bool(viewer and viewer.id == item.seller_id),
-        "created_at": dt(item.created_at),
+        "created_at": dt(item.created_at), "stored_at": dt(item.stored_at),
     }
     if detail:
         d.update({
@@ -91,7 +91,7 @@ def appointment_out(db: Session, a: DropoffAppointment | None, with_qr: bool = T
         return None
     d = {"id": a.id, "status": a.status, "slot": dropoff_slot_out(a.slot), "checked_in_at": dt(a.checked_in_at)}
     if with_qr:
-        d["qr"] = qr.out(qr.active_for(db, "dropoff", a.id))
+        d["qr"] = qr.out(qr.active_for(db, "dropoff", a.id), a.item_id)
     return d
 
 
@@ -106,5 +106,5 @@ def reservation_out(db: Session, r: Reservation, viewer: User | None, with_qr: b
          "created_at": dt(r.created_at), "handed_over_at": dt(r.handed_over_at), "completed_at": dt(r.completed_at),
          "cancel_reason": r.cancel_reason}
     if with_qr:
-        d["qr"] = qr.out(qr.active_for(db, "pickup", r.id))
+        d["qr"] = qr.out(qr.active_for(db, "pickup", r.id), r.item_id)
     return d

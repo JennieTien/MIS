@@ -1,12 +1,13 @@
-import { patch, post, session } from "../api.js";
+import { get, patch, post, session } from "../api.js";
 import { hasRole, navigate, refreshUser } from "../app.js";
-import { esc, icon, modal, run, toast } from "../ui.js";
+import { datesStrip, esc, icon, modal, run, toast } from "../ui.js";
 
 const ROLE_LABEL = { buyer: "Buyer 買家", seller: "Seller 賣家", staff: "Staff 工作人員", admin: "Admin 管理員" };
 
 export async function render(view) {
   view.className = "view narrow";
   const u = session.user;
+  const ov = await get("/api/overview");
   const item = (href, ic, t, d, cls = "") => `<li><a href="${href}">${icon(ic, "ic " + cls)}<div><div class="t">${t}</div><div class="d">${d}</div></div>${icon("chevR", "chev")}</a></li>`;
   view.innerHTML = `
     <div class="profile">
@@ -18,6 +19,7 @@ export async function render(view) {
         <div class="badges" style="margin-top:6px">${u.roles.map((r) => `<span class="badge">${ROLE_LABEL[r] || r}</span>`).join("")}</div>
       </div>
     </div>
+    ${datesStrip(ov)}
     <ul class="menu">
       ${hasRole("seller") ? item("#/seller", "box", "My Listings", "我的上架・入庫預約與品管結果") : ""}
       ${hasRole("buyer") ? item("#/buyer", "bag", "My Reservations", "我的預訂・Open Day 取貨 QR Code") : ""}

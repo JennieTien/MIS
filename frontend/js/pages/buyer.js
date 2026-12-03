@@ -1,5 +1,5 @@
 import { get } from "../api.js";
-import { countdownHTML, dims, esc, fmtDate, icon, locationText, price, resBadge, slotText, thumb } from "../ui.js";
+import { countdownHTML, datesStrip, dims, esc, fmtDate, icon, locationText, price, resBadge, slotText, thumb } from "../ui.js";
 
 export async function render(view) {
   const [data, ov] = await Promise.all([get("/api/buyer/reservations"), get("/api/overview")]);
@@ -9,6 +9,7 @@ export async function render(view) {
 
   view.innerHTML = `
     <h1 class="page-title">My Reservations<span class="en">買家中心・我的預訂</span></h1>
+    ${datesStrip(ov)}
     <div class="notice" style="margin-bottom:14px">Welcome to NCCU Dorm Market！倉庫目前有 <strong>${ov.warehouse.available}</strong> 件商品可預訂，
       已預訂 ${ov.warehouse.reserved} 件。${ov.open_day?.name ? `取貨活動：${esc(ov.open_day.name)}` : ""}　<a href="#/market">去逛逛 ›</a></div>
     <div class="countdowns" style="margin-top:0">

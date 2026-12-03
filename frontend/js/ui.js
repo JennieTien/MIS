@@ -125,6 +125,26 @@ setInterval(() => {
   document.querySelectorAll("[data-countdown]").forEach((el) => { el.innerHTML = countdownText(el.dataset.countdown); });
 }, 30000);
 
+// 重要日期列：退宿、上架截止、開學入宿、Open Day（日期皆由 Admin 設定，來自 /api/overview）
+export function daysLeft(iso) {
+  if (!iso) return null;
+  const d = new Date(iso.length === 10 ? iso + "T00:00:00" : iso);
+  if (isNaN(d)) return null;
+  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate());
+  return Math.round((day(d) - day(new Date())) / 864e5);
+}
+export function datesStrip(ov) {
+  const openDay = ov.open_day?.slots?.[0]?.date;
+  const cells = [["退宿 Move-out", ov.move_out_date], ["上架截止", ov.listing_deadline],
+    ["開學入宿 Move-in", ov.semester_start_date], ["Open Day", openDay]];
+  return `<div class="dates-strip" role="list" aria-label="重要日期">${cells.map(([k, iso]) => {
+    const n = daysLeft(iso);
+    const left = n === null ? "未設定" : n > 0 ? `${n} Days Left・剩 ${n} 天` : n === 0 ? "就是今天" : "已過";
+    return `<div role="listitem" class="${n !== null && n >= 0 && n <= 7 ? "soon" : ""}${n !== null && n < 0 ? " past" : ""}">
+      <span class="k">${k}</span><strong>${iso ? fmtDate(iso.slice(0, 10), false).slice(5) : "—"}</strong><span class="d">${left}</span></div>`;
+  }).join("")}</div>`;
+}
+
 let toastTimer;
 export function toast(msg, isError = false) {
   const el = document.getElementById("toast");

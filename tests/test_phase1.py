@@ -77,5 +77,5 @@ def test_existing_database_is_upgraded(monkeypatch):
     assert rows["storage"].section == "appliance" and rows["storage"].reference_price == 999  # 保留 Admin 改過的值
     assert rows["bedding"].section == "daily"
     assert rows["other"].sort == max(r.sort for r in rows.values())
-    assert name == "NCCU 宿續 Open Day"
+    assert name == "NCCU Dorm Market Open Day"
     eng.dispose()

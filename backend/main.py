@@ -1,17 +1,43 @@
-from contextlib import asynccontextmanager
+import asyncio
+import logging
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
-from .config import AI_PROVIDER, DEV_MODE, FRONTEND_DIR, UPLOAD_DIR
+from .config import AI_PROVIDER, DEV_MODE, FRONTEND_DIR, REMINDER_INTERVAL_MIN, UPLOAD_DIR
+from .database import SessionLocal
 from .routers import admin, auth_routes, buyer, public, seller, staff
 from .seed import init_db
+from .services.reminders import run_reminders
+
+log = logging.getLogger("nccu_dorm_market")
+
+
+def _run_reminders_once() -> None:
+    with SessionLocal() as db:
+        run_reminders(db)
+
+
+async def _reminder_loop(interval_min: int) -> None:
+    """定期檢查重要日期並發送站內提醒；單次失敗只記錄，不影響網站運作。"""
+    while True:
+        try:
+            await asyncio.to_thread(_run_reminders_once)
+        except Exception:  # noqa: BLE001
+            log.exception("reminder run failed")
+        await asyncio.sleep(interval_min * 60)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    task = asyncio.create_task(_reminder_loop(REMINDER_INTERVAL_MIN)) if REMINDER_INTERVAL_MIN > 0 else None
     yield
+    if task:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
 
 
 app = FastAPI(title="NCCU Dorm Market", lifespan=lifespan)

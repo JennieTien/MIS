@@ -304,6 +304,17 @@ class Notification(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
+class ReminderLog(Base):
+    """自動提醒的發送紀錄：同一個 (kind, ref_key) 只會發送一次，排程重複執行也不會重複通知。"""
+    __tablename__ = "reminder_logs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(30))
+    ref_key: Mapped[str] = mapped_column(String(120))
+    user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"))  # NULL = 全體廣播
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    __table_args__ = (Index("uq_reminder_kind_key", "kind", "ref_key", unique=True),)
+
+
 class MockPayment(Base):
     """尚未串接真實金流：只記錄模擬款項，不代表已實際付款或撥款。"""
     __tablename__ = "mock_payments"

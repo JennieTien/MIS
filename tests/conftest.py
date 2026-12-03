@@ -11,6 +11,7 @@ os.environ["DX_DATA_DIR"] = _tmp
 os.environ["DX_DEV_MODE"] = "1"
 os.environ["DX_SEED_DEMO"] = "1"
 os.environ["DX_AI_PROVIDER"] = "demo"
+os.environ["DX_REMINDER_INTERVAL_MIN"] = "0"  # 測試中不啟動背景提醒，改由測試直接呼叫
 os.environ.pop("SMTP_HOST", None)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 

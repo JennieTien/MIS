@@ -1,8 +1,8 @@
 # NCCU Dorm Market 開發計畫（DEVELOPMENT_PLAN）
 
-對照規格書〈NCCU 宿續 Dorm Exchange〉檢查專案後的紀錄：專案架構、資料庫設計、目前進度與開發順序。
+對照專案規格書檢查專案後的紀錄：專案架構、資料庫設計、目前進度與開發順序。
 
-- **最後更新**：2026-12-04
+- **最後更新**：2026-12-04（Phase 2 已確認）
 - **團隊已決定**：保留現有技術架構、維持現在的藍灰配色、首頁直接打開市集（不另做介紹頁）
 
 **狀態標示**
@@ -42,6 +42,8 @@ MIS/
 │     ├─ reservations.py      預訂鎖定、取消、交付、確認收貨
 │     ├─ qr.py                QR token 產生與一次性核銷
 │     ├─ mailer.py            SMTP 寄送驗證碼
+│     ├─ dropoffs.py          入庫預約共用規則（取消同步、時段是否已結束）
+│     ├─ reminders.py         自動提醒（站內通知）
 │     ├─ ai_vision.py         照片外觀分析（Demo / Claude）
 │     └─ ai_copywriter.py     商品描述（範本 / Claude）
 ├─ frontend/                  前端（原生 HTML / CSS / JS，不需建置）
@@ -57,7 +59,8 @@ MIS/
 ├─ tests/
 │  ├─ conftest.py             測試環境（暫存資料庫、示範帳號）
 │  ├─ test_flows.py           登入、權限、完整交易流程、併發預訂
-│  └─ test_phase1.py          類別分區、尺寸篩選、舊資料庫升級
+│  ├─ test_phase1.py          類別分區、尺寸篩選、舊資料庫升級
+│  └─ test_phase2.py          重要日期、提醒、入庫名額、QR 入庫、品管、倉儲庫存
 ├─ docs/schema_postgres.sql   PostgreSQL DDL（自動產生）
 ├─ data/                      本機資料庫與上傳照片（不進 git）
 ├─ requirements.txt           Python 套件
@@ -87,16 +90,18 @@ MIS/
 |---|---|---|
 | F1 政大信箱驗證 | ✅ | 只限 `@g.nccu.edu.tw`；6 位數驗證碼 10 分鐘有效、單次使用、30 秒內不能重寄、錯 5 次失效 |
 | 　寄出真實驗證信 | 🟢 | 本機搭配 Gmail SMTP 已實測收信成功；**雲端部署版寄不出去，原因尚未確認**（見第 7 節） |
-| F2 倒數、重要日期 | ✅ | 退宿、上架截止、開學日由 Admin 設定 |
+| F2 倒數、重要日期 | ✅ | 退宿、上架截止、開學入宿、Open Day 顯示在賣家、買家、「我的」頁頂端；Admin 設定時檢查日期順序 |
 | 　站內通知、Admin 廣播 | ✅ | |
+| 　自動提醒 | ✅ | 上架截止前（全體）、退宿前未預約入庫、入庫前一天、開學前確認預訂；每則只發一次，Admin 可關閉、調整天數、手動立即執行 |
 | F3 刊登（出售／捐贈、照片、類別） | ✅ | 類別分「大型家電／生活用品」兩區 |
 | F3/F5 AI 外觀分析 | 🟡 | **目前是 Demo**：只做照片品質檢查（解析度、亮度、清晰度），畫面標示「非 AI 判讀」。Claude 版本已寫好，但**尚未設定 API 金鑰、從未實際執行** |
 | F4 AR 測量 | 🟢 | WebXR hit-test，不支援時改手動輸入；**尚未在實機驗證** |
 | F5 人工品管（最終決定由工作人員） | ✅ | AI 永遠不會判定電器功能；未測試標示 Not Tested |
 | F6 按鈕式問答 + 商品描述 | ✅ | 目前用**範本**組合賣家提供的事實（不是 AI）；Claude 潤飾版本未串接 |
 | F6 建議售價 | ✅ | 平台同類成交中位數（≥ 3 筆）或 Admin 參考價；沒有資料就顯示「暫無建議價」，不是 AI、不虛構行情 |
-| F7 入庫預約（容量上限、QR Code） | ✅ | QR 內容只有隨機 token，不含個資 |
-| F8 入庫報到、品管、儲位、退件 | ✅ | 相機掃描為 🟢（需實機） |
+| F7 入庫預約（名額上限、QR Code） | ✅ | 同時搶名額不會超額（SQLite、PostgreSQL 都測過）；已結束的時段不能預約；Admin 可新增、修改名額（不能低於已預約人數）。QR 含預約、商品、賣家編號與隨機 token，不含個資，編號被竄改會被拒絕 |
+| F8 入庫報到、品管、儲位、退件 | ✅ | 必須「掃描入庫 QR 報到 → 工作人員人工品管通過 → 分配儲位」才會變成 Available；退件必須填原因並通知賣家；同一儲位不會放兩件。相機掃描為 🟢（需實機） |
+| 倉儲庫存管理 | ✅ | Staff「倉儲庫存」：在庫商品、儲位、入庫時間、預訂／取貨資訊，可移動儲位（已預訂的買家會收到通知） |
 | F9 買家 Dashboard | ✅ | 開學倒數、可預訂件數、預訂清單 |
 | F10 市集（搜尋、篩選、排序、規格比較） | ✅ | 類別、價格／免費、外觀、自訂長寬高、功能測試、供應狀態 |
 | F11 線上預訂（防重複） | ✅ | 8 個人同時搶同一件只有 1 人成功（SQLite 與 PostgreSQL 都測過） |
@@ -111,7 +116,6 @@ MIS/
 
 | 規格 | 缺少什麼 | Phase |
 |---|---|---|
-| F2 | **自動提醒**：退宿前提醒刊登、提醒未預約入庫的賣家、開學前提醒買家確認預訂（目前只能由 Admin 手動廣播） | 2 |
 | F3 | AI 辨識**品牌與型號**（目前只建議類別與商品類型） | 3 |
 | F3 | AI 依商品內容建議**需要補拍的角度**（例如背面、插頭、瑕疵特寫）。目前只有依照片品質（太暗、模糊、解析度低）建議重拍，這部分不是 AI | 3 |
 | F5 | AI 外觀等級改用 Like New / Good / Fair / Poor（目前回傳 1–5 分） | 3 |
@@ -131,7 +135,7 @@ MIS/
 | Users | `users`、`email_codes`、`auth_tokens` |
 | Products | `items`、`item_photos`、`categories`、`ai_analyses` |
 | Orders | `reservations` |
-| Notifications | `notifications` |
+| Notifications | `notifications`、`reminder_logs`（自動提醒發送紀錄，防止重複） |
 | Important_Dates | `system_settings`（`move_out_date`、`semester_start_date`、`listing_deadline`） |
 | Storage_Appointments | `dropoff_slots`、`dropoff_appointments` |
 | Warehouse_Inventory | `storage_slots` + `items.storage_slot_id`、`items.stored_at` |
@@ -152,14 +156,17 @@ MIS/
 - 商品通過品管才會分配儲位：`items.storage_slot_id → storage_slots.id`；一個儲位同時只放一件在庫商品（`uq_item_slot_in_use`）
 - 一筆完成的出售預訂對應一筆模擬款項：`mock_payments.reservation_id → reservations.id`
 - QR 憑證以 `purpose`（dropoff / pickup）+ `ref_id` 指向入庫預約或預訂
+- 自動提醒紀錄：`reminder_logs.user_id → users.id`（NULL = 全體廣播）；`(kind, ref_key)` 唯一，同一則提醒只發一次
 
 ### 5.3 防止重複預訂、超額、重複核銷
 
 1. 預訂：`UPDATE items SET status='reserved' WHERE id=? AND status='available'`，影響筆數不是 1 就拒絕
 2. 部分唯一索引：同一商品只能有一筆 `active / handed_over` 預訂
 3. 每人預訂上限、時段容量：SQLite 以 `BEGIN IMMEDIATE` 序列化；PostgreSQL 以 `SELECT … FOR UPDATE` 鎖定買家列與時段列
-4. QR 核銷：`UPDATE qr_tokens SET status='used' WHERE id=? AND status='active'`
-5. CHECK 限制：狀態值、價格 ≥ 0、捐贈品價格必須為 0、尺寸 > 0、容量 > 0
+4. QR 核銷：`UPDATE qr_tokens SET status='used' WHERE id=? AND status='active'`；QR 上的編號必須與資料庫紀錄一致
+5. 儲位：品管與移動儲位時鎖定儲位列，並有部分唯一索引 `uq_item_slot_in_use`
+6. 狀態同步：賣家撤回、取消，或 Admin 取消商品時，未報到的入庫預約一併取消、QR 作廢、名額與預計儲位釋出
+7. CHECK 限制：狀態值、價格 ≥ 0、捐贈品價格必須為 0、尺寸 > 0、容量 > 0
 
 ### 5.4 Row Level Security
 
@@ -305,10 +312,10 @@ RLS 是給「瀏覽器直接連資料庫」的架構用的（例如 Supabase 前
 
 - 部分唯一索引 `uq_item_slot_in_use`（storage_slot_id）WHERE `storage_slot_id IS NOT NULL AND status IN ('stored','available','reserved')`
 - CHECK `ck_item_seller_condition`：`seller_condition IS NULL OR seller_condition BETWEEN 1 AND 5`
-- CHECK `ck_item_status`：`status IN ('draft','pending_inspection','stored','available','reserved','sold','picked_up','rejected','donation','cancelled')`
-- CHECK `ck_item_listing_type`：`listing_type IN ('sell','donate')`
 - CHECK `ck_item_price`：`price >= 0 AND (listing_type = 'sell' OR price = 0)`
+- CHECK `ck_item_status`：`status IN ('draft','pending_inspection','stored','available','reserved','sold','picked_up','rejected','donation','cancelled')`
 - CHECK `ck_item_dims_positive`：`(length_cm IS NULL OR length_cm > 0) AND (width_cm IS NULL OR width_cm > 0) AND (height_cm IS NULL OR height_cm > 0)`
+- CHECK `ck_item_listing_type`：`listing_type IN ('sell','donate')`
 
 #### `notifications`
 
@@ -337,6 +344,16 @@ RLS 是給「瀏覽器直接連資料庫」的架構用的（例如 Supabase 前
 
 - CHECK `ck_qr_status`：`status IN ('active','used','revoked')`
 - CHECK `ck_qr_purpose`：`purpose IN ('dropoff','pickup')`
+
+#### `reminder_logs`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `kind` | VARCHAR(30) | ✔ |  |  |
+| `ref_key` | VARCHAR(120) | ✔ |  |  |
+| `user_id` | INTEGER |  | FK → `users.id` |  |
+| `created_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
 
 #### `ai_analyses`
 
@@ -438,15 +455,33 @@ RLS 是給「瀏覽器直接連資料庫」的架構用的（例如 Supabase 前
 
 本次補上：類別分區與新類別、免費篩選、自訂長寬高篩選、規格並排比較、買家歡迎列、CHECK 限制、PostgreSQL schema。
 
-### Phase 2：宿舍倉儲
+### Phase 2：宿舍倉儲　✅ 已完成並確認（2026-12-04）
+
+先檢查既有程式碼：重要日期、倒數、站內通知、入庫預約、名額、儲位、Staff Dashboard、品管、QR 入庫核銷都已存在，沒有重寫，只補缺漏與修正錯誤。
 
 | 順序 | 工作 | 狀態 |
 |---|---|---|
-| 2-1 | 自動提醒：每天檢查重要日期，發站內通知給對應的使用者（未刊登的住宿生、未預約入庫的賣家、未選取貨時段的買家） | ⬜ |
-| 2-2 | Admin 可開關提醒、調整提前天數 | ⬜ |
-| 2-3 | 實機驗證：手機相機掃描入庫 QR Code | 🟢 |
+| 2-1 | 自動提醒（背景每 60 分鐘檢查；`reminder_logs` 確保只發一次） | ✅ |
+| 2-2 | Admin 可開關提醒、調整提前天數、手動立即執行、查看發送紀錄 | ✅ |
+| 2-3 | 重要日期列（退宿／上架截止／開學入宿／Open Day，剩餘天數）放在賣家、買家、「我的」頁頂端 | ✅ |
+| 2-4 | 重要日期順序檢查（上架截止 ≤ 退宿 < 開學入宿） | ✅ |
+| 2-5 | Admin 新增單一入庫時段；修改入庫、Open Day 時段名額（不能低於已預約人數） | ✅ |
+| 2-6 | 修正：Admin 取消商品時，入庫預約與 QR 沒有一起作廢、名額沒有釋出 | ✅ |
+| 2-7 | 修正：當天已結束的入庫時段仍可預約 | ✅ |
+| 2-8 | 品管未通過必須填寫原因；通知賣家原因與後續處理方式 | ✅ |
+| 2-9 | 品管分配儲位時鎖定儲位，兩位工作人員同時操作也不會放進同一格 | ✅ |
+| 2-10 | Staff「倉儲庫存」頁與移動儲位 | ✅ |
+| 2-11 | 入庫 QR 內容加入預約、商品、賣家編號（規格要求），後端核對編號；舊格式仍可使用 | ✅ |
+| 2-12 | 實機驗證：手機相機掃描入庫 QR Code、各頁面在手機上的版面 | 🟢 待人工確認 |
 
-其餘（重要日期、倒數、入庫預約、儲位、品管、退件）已完成。
+**自動測試**：`tests/test_phase2.py` 共 13 項，全部測試（28 項）在 SQLite 與 PostgreSQL 都通過。涵蓋：日期驗證、名額不超額（含 6 人同時搶 2 個名額）、已結束時段、取消同步、QR 編號與竄改、只能經人工品管上架、退件原因、儲位不重複、倉儲庫存與移動、各種提醒只發一次、提醒開關與權限。
+
+**請人工確認**（在 http://localhost:8001）：
+1. Admin →「日期與規則」：重要日期、提醒設定、「立即檢查並發送」
+2. Admin →「入庫時段」：新增單一時段、修改名額
+3. 賣家預約入庫 → Staff「掃描 QR Code」報到 → 品管通過／未通過
+4. Staff →「倉儲庫存」：篩選、移動儲位
+5. 賣家、買家、「我的」頁頂端的重要日期列（手機與電腦各看一次）
 
 ### Phase 3：AI 功能（需要 Anthropic API 金鑰）
 
@@ -480,4 +515,5 @@ RLS 是給「瀏覽器直接連資料庫」的架構用的（例如 Supabase 前
 | 相機掃描 QR Code | 手機相機、HTTPS；不支援 BarcodeDetector 的瀏覽器需能連到 CDN 下載 jsQR | 未實機驗證；可手動輸入代碼 |
 | 真實金流 | 合法金流商（綠界、藍新、LINE Pay 等）商店帳號 | 未串接，只有模擬紀錄 |
 | 正式資料庫 | `DX_DATABASE_URL` 或 `DATABASE_URL`（PostgreSQL） | 程式已支援並通過測試；雲端免費方案的硬碟常在重新部署時清空，正式上線建議使用 |
+| 自動提醒排程 | `DX_REMINDER_INTERVAL_MIN`（預設 60 分鐘；0 = 只能由 Admin 手動執行） | 不需外部服務。多台伺服器同時執行也不會重複發送 |
 | 其他設定 | `DX_EMAIL_DOMAIN`、`DX_ADMIN_EMAILS`、`DX_SEED_DEMO`、`DX_DATA_DIR` | 見 README |
