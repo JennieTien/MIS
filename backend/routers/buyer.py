@@ -22,8 +22,9 @@ class SlotBody(BaseModel):
     slot_id: int
 
 
-def own_res(db: Session, rid: int, user: User) -> Reservation:
-    r = db.get(Reservation, rid)
+def own_res(db: Session, rid: int, user: User, for_update: bool = False) -> Reservation:
+    """for_update=True：會改變訂單的動作先鎖定訂單列（見 services/reservations.lock）。"""
+    r = svc.lock(db, rid) if for_update else db.get(Reservation, rid)
     if not r or r.buyer_id != user.id:
         raise HTTPException(404, "找不到預訂")
     return r
@@ -50,14 +51,14 @@ def get_reservation(rid: int, user: User = Depends(buyer_only), db: Session = De
 
 @router.post("/reservations/{rid}/cancel")
 def cancel(rid: int, user: User = Depends(buyer_only), db: Session = Depends(get_db)):
-    r = own_res(db, rid, user)
+    r = own_res(db, rid, user, for_update=True)
     svc.cancel(db, r, user, "buyer", "買家取消")
     return reservation_out(db, r, user)
 
 
 @router.post("/reservations/{rid}/pickup-slot")
 def choose_slot(rid: int, body: SlotBody, user: User = Depends(buyer_only), db: Session = Depends(get_db)):
-    r = own_res(db, rid, user)
+    r = own_res(db, rid, user, for_update=True)
     if r.status != ResStatus.ACTIVE:
         raise HTTPException(409, "此預訂無法變更取貨時段")
     # 鎖定時段列（PostgreSQL：FOR UPDATE；SQLite 已由 BEGIN IMMEDIATE 序列化），避免超額
@@ -79,7 +80,7 @@ def choose_slot(rid: int, body: SlotBody, user: User = Depends(buyer_only), db: 
 @router.post("/reservations/{rid}/mock-pay")
 def mock_pay(rid: int, user: User = Depends(buyer_only), db: Session = Depends(get_db)):
     """模擬付款：只建立模擬紀錄，不會實際扣款，也不會改變訂單或商品狀態。"""
-    r = own_res(db, rid, user)
+    r = own_res(db, rid, user, for_update=True)
     if r.status != ResStatus.ACTIVE:
         raise HTTPException(409, "只有待取貨的訂單可以付款")
     payments.create(db, r, user, "online_mock")
@@ -89,6 +90,6 @@ def mock_pay(rid: int, user: User = Depends(buyer_only), db: Session = Depends(g
 
 @router.post("/reservations/{rid}/confirm-receipt")
 def confirm(rid: int, user: User = Depends(buyer_only), db: Session = Depends(get_db)):
-    r = own_res(db, rid, user)
+    r = own_res(db, rid, user, for_update=True)
     svc.confirm_receipt(db, r, user)
     return reservation_out(db, r, user)

@@ -16,6 +16,16 @@ from ..settings_store import reservation_limit
 from . import payments, qr
 
 
+def lock(db: Session, rid: int) -> Reservation | None:
+    """鎖定訂單列並重新讀取最新狀態（PostgreSQL：SELECT ... FOR UPDATE；SQLite 已由 BEGIN IMMEDIATE 序列化）。
+
+    所有會改變訂單的動作（取消、未取貨、付款、交付、確認收貨、選時段）都先呼叫這裡，
+    同一筆訂單的操作因此依序執行、取鎖順序一致：不會同時成功兩次，也不會互相死結。
+    populate_existing 確保等到鎖之後，讀到的是對方提交後的狀態，而不是快取中的舊值。"""
+    return db.scalar(select(Reservation).where(Reservation.id == rid).with_for_update()
+                     .execution_options(populate_existing=True))
+
+
 def open_count(db: Session, buyer_id: int) -> int:
     return db.scalar(select(func.count()).select_from(Reservation)
                      .where(Reservation.buyer_id == buyer_id, Reservation.status.in_(ResStatus.OPEN))) or 0
@@ -84,6 +94,7 @@ def hand_over(db: Session, r: Reservation, code: str, staff: User, collect_onsit
         raise HTTPException(409, "此預訂不在待取貨狀態")
     if r.item.status != S.RESERVED:
         raise HTTPException(409, "商品目前不是已預訂狀態，無法交付")
+    qr.verify_for(db, code, "pickup", r.id)  # 先確認 QR 屬於這筆訂單，錯誤訊息才不會誤導成「未付款」
     need_pay = payments.requires_payment(r) and not payments.active_payment(db, r)
     if need_pay and not collect_onsite:
         raise HTTPException(409, "此訂單尚未付款：請買家先完成模擬付款，或由工作人員登記現場收款（模擬）")

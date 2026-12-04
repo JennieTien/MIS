@@ -69,6 +69,10 @@ def check_in(appt_id: int, body: ScanBody, user: User = Depends(staff_only), db:
     a = db.get(DropoffAppointment, appt_id)
     if not a:
         raise HTTPException(404, "找不到預約")
+    # 先鎖商品、再鎖預約（與賣家撤回／取消相同順序），並讀取最新狀態
+    sm.lock_item(db, a.item_id)
+    a = db.scalar(select(DropoffAppointment).where(DropoffAppointment.id == appt_id).with_for_update()
+                  .execution_options(populate_existing=True))
     if a.status != "booked":
         raise HTTPException(409, "此預約已報到或已取消")
     if a.item.status != S.PENDING:
@@ -98,7 +102,7 @@ class InspectionBody(BaseModel):
 
 @router.post("/items/{item_id}/inspection")
 def inspect(item_id: int, body: InspectionBody, user: User = Depends(staff_only), db: Session = Depends(get_db)):
-    item = db.get(Item, item_id)
+    item = sm.lock_item(db, item_id)  # 兩位工作人員同時品管同一件商品時，只有一位會成功
     if not item or item.status != S.PENDING:
         raise HTTPException(409, "只有待入庫品管的商品可以進行品管")
     checked = db.scalar(select(DropoffAppointment).where(DropoffAppointment.item_id == item.id,
@@ -163,7 +167,7 @@ def inspect(item_id: int, body: InspectionBody, user: User = Depends(staff_only)
 
 @router.post("/items/{item_id}/donation")
 def to_donation(item_id: int, user: User = Depends(staff_only), db: Session = Depends(get_db)):
-    item = db.get(Item, item_id)
+    item = sm.lock_item(db, item_id)
     if not item:
         raise HTTPException(404, "找不到商品")
     sm.transition(db, item, S.DONATION, user, "staff", "moved to donation/recycling")
@@ -248,7 +252,7 @@ class HandoverBody(BaseModel):
 
 @router.post("/pickups/{rid}/handover")
 def handover(rid: int, body: HandoverBody, user: User = Depends(staff_only), db: Session = Depends(get_db)):
-    r = db.scalar(select(Reservation).where(Reservation.id == rid).with_for_update())
+    r = res_svc.lock(db, rid)
     if not r:
         raise HTTPException(404, "找不到訂單")
     res_svc.hand_over(db, r, body.code, user, collect_onsite=body.collect_onsite)

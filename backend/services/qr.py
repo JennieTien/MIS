@@ -71,11 +71,17 @@ def lookup(db: Session, code: str) -> QRToken:
     return tok
 
 
-def consume(db: Session, code: str, purpose: str, ref_id: int, staff: User) -> QRToken:
-    """原子性核銷：只有 active 狀態且用途、對象相符時才能核銷成功。"""
+def verify_for(db: Session, code: str, purpose: str, ref_id: int) -> QRToken:
+    """只驗證（不核銷）：QR 必須有效，且屬於這一筆資料。"""
     tok = lookup(db, code)
     if tok.purpose != purpose or tok.ref_id != ref_id:
         raise HTTPException(400, "QR Code 與此筆資料不符")
+    return tok
+
+
+def consume(db: Session, code: str, purpose: str, ref_id: int, staff: User) -> QRToken:
+    """原子性核銷：只有 active 狀態且用途、對象相符時才能核銷成功。"""
+    tok = verify_for(db, code, purpose, ref_id)
     res = db.execute(update(QRToken).where(QRToken.id == tok.id, QRToken.status == "active")
                      .values(status="used", used_at=utcnow(), used_by=staff.id))
     if res.rowcount != 1:

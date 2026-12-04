@@ -28,7 +28,7 @@ seller_only = require_role("seller")
 
 
 def own_item(db: Session, item_id: int, user: User) -> Item:
-    item = db.get(Item, item_id)
+    item = sm.lock_item(db, item_id)  # 鎖定後再檢查狀態，避免與工作人員報到、品管同時進行
     if not item or item.seller_id != user.id:
         raise HTTPException(404, "找不到商品")
     return item
@@ -360,6 +360,10 @@ def cancel_dropoff(appt_id: int, user: User = Depends(seller_only), db: Session 
     a = db.get(DropoffAppointment, appt_id)
     if not a or a.seller_id != user.id:
         raise HTTPException(404, "找不到預約")
+    # 與工作人員報到相同的取鎖順序：先商品、再預約，並讀取最新狀態
+    sm.lock_item(db, a.item_id)
+    a = db.scalar(select(DropoffAppointment).where(DropoffAppointment.id == appt_id).with_for_update()
+                  .execution_options(populate_existing=True))
     if a.status != "booked":
         raise HTTPException(409, "已報到的預約無法取消")
     a.status = "cancelled"

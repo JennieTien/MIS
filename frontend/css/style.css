@@ -63,7 +63,8 @@ h3 { font-size: 17px; }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; margin: 26px 0 12px; }
 .section-head h2 { font-family: var(--sans); font-weight: 700; font-size: 17px; }
 .section-head a { font-size: 13px; color: var(--muted); }
-.back { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-2); padding: 6px 0; background: none; border: 0; cursor: pointer; }
+.back { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; color: var(--ink-2); padding: 6px 0; background: none; border: 0; cursor: pointer; }
+.back svg { width: 18px; height: 18px; flex: none; }
 
 .topbar {
   position: sticky; top: 0; z-index: 20; display: none; align-items: center; justify-content: space-between;

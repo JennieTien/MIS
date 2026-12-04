@@ -41,6 +41,12 @@ STATUS_LABELS = {
 }
 
 
+def lock_item(db: Session, item_id: int) -> Item | None:
+    """鎖定商品列並重新讀取最新狀態（PostgreSQL：SELECT ... FOR UPDATE；SQLite 由 BEGIN IMMEDIATE 序列化）。
+    會改變商品狀態的動作都先鎖商品，再鎖入庫預約，取鎖順序一致，避免兩個請求同時成功或互相死結。"""
+    return db.scalar(select(Item).where(Item.id == item_id).with_for_update().execution_options(populate_existing=True))
+
+
 def allowed_targets(item: Item, actor_role: str) -> list[str]:
     return [to for (frm, to), roles in TRANSITIONS.items() if frm == item.status and actor_role in roles]
 

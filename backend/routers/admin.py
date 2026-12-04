@@ -405,7 +405,8 @@ class StatusBody(BaseModel):
 
 @router.post("/items/{item_id}/status")
 def set_status(item_id: int, body: StatusBody, user: User = Depends(admin_only), db: Session = Depends(get_db)):
-    item = db.get(Item, item_id)
+    # 鎖定商品列並讀取最新狀態：避免與同時進行的預訂互相覆蓋（例如把剛被預訂的商品改回已入庫）
+    item = sm.lock_item(db, item_id)
     if not item:
         raise HTTPException(404, "找不到商品")
     if item.status == S.RESERVED:
@@ -436,7 +437,7 @@ class ReasonBody(BaseModel):
 
 @router.post("/reservations/{rid}/cancel")
 def admin_cancel(rid: int, body: ReasonBody, user: User = Depends(admin_only), db: Session = Depends(get_db)):
-    r = db.get(Reservation, rid)
+    r = res_svc.lock(db, rid)
     if not r:
         raise HTTPException(404, "找不到訂單")
     res_svc.cancel(db, r, user, "admin", body.reason or "管理員取消")
@@ -445,7 +446,7 @@ def admin_cancel(rid: int, body: ReasonBody, user: User = Depends(admin_only), d
 
 @router.post("/reservations/{rid}/no-show")
 def no_show(rid: int, body: ReasonBody, user: User = Depends(admin_only), db: Session = Depends(get_db)):
-    r = db.get(Reservation, rid)
+    r = res_svc.lock(db, rid)
     if not r:
         raise HTTPException(404, "找不到訂單")
     res_svc.cancel(db, r, user, "admin", body.reason or "未於 Open Day 取貨", status=ResStatus.NO_SHOW)

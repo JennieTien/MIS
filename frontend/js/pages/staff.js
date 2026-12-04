@@ -273,18 +273,20 @@ export async function render(view) {
   return stop;
 }
 
-// 相機掃描：優先使用瀏覽器內建 BarcodeDetector，不支援時載入 jsQR
+// 相機掃描：優先使用瀏覽器內建 BarcodeDetector，不支援時（iPhone Safari、Windows Edge 等）使用本機的 jsQR。
+// 先準備好解碼器再開相機：解碼器載入失敗時不會留下開著的相機。
 async function startScanner(video, onCode) {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error("此瀏覽器不支援相機，請手動輸入");
+  const native = "BarcodeDetector" in window;
+  if (!native) await loadJsQR();
   const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
   video.srcObject = stream;
   await video.play();
   let detect;
-  if ("BarcodeDetector" in window) {
+  if (native) {
     const bd = new BarcodeDetector({ formats: ["qr_code"] });
     detect = async () => (await bd.detect(video))[0]?.rawValue;
   } else {
-    await loadJsQR();
     const c = document.createElement("canvas");
     const ctx = c.getContext("2d", { willReadFrequently: true });
     detect = async () => {
@@ -308,7 +310,7 @@ function loadJsQR() {
   if (window.jsQR) return Promise.resolve();
   return new Promise((res, rej) => {
     const s = document.createElement("script");
-    s.src = "https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js";
+    s.src = "/js/vendor/jsQR.js";  // jsQR 1.4.0（Apache-2.0），隨專案提供，不依賴外部 CDN；Open Day 現場網路不穩也能掃描
     s.onload = res;
     s.onerror = () => rej(new Error("無法載入掃描元件，請手動輸入"));
     document.head.appendChild(s);
