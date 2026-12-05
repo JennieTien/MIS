@@ -5,6 +5,7 @@ import { payBadge, MEASURE_METHOD, FUNC_STATUS, USAGE, ACCESSORIES, dims, esc, f
 
 const TABS = [["scan", "掃描 QR Code"], ["checkin", "入庫確認"], ["inspect", "品管"], ["inventory", "倉儲庫存"], ["slots", "儲位"],
   ["gate", "閘門紀錄"], ["pickup", "Open Day 取貨"], ["walkin", "現場現貨"]];
+// 校正標記已停用（2026-12-05），保留名稱只為顯示舊的測量紀錄
 const REF_LABEL = { marker10: "校正標記 10 cm", marker18: "校正標記 18 cm", a4: "A4 紙", card: "標準卡片" };
 const CHECKIN_PREFIX = "DX1:checkin:";
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);

@@ -24,13 +24,6 @@ def camera(yaw, pitch, dist, f, w, h):
 
 def draw_reference(d, to_px, ref, rx, ry):
     """在平面上畫參考物，(rx, ry) 為左上角（cm）。"""
-    if ref.startswith("marker"):
-        s = float(ref[6:])
-        d.rectangle([to_px(rx - 1.2, ry - 1.2), to_px(rx + s + 1.2, ry + s + 1.2)], fill=(250, 250, 250))
-        d.rectangle([to_px(rx, ry), to_px(rx + s, ry + s)], fill=(15, 15, 15))
-        d.rectangle([to_px(rx + .15 * s, ry + .15 * s), to_px(rx + .85 * s, ry + .85 * s)], fill=(250, 250, 250))
-        d.rectangle([to_px(rx + .35 * s, ry + .35 * s), to_px(rx + .65 * s, ry + .65 * s)], fill=(15, 15, 15))
-        return s, s
     if ref == "a4":
         d.rectangle([to_px(rx, ry), to_px(rx + 29.7, ry + 21.0)], fill=(246, 246, 242))
         return 29.7, 21.0

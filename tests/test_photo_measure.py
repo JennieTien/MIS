@@ -35,7 +35,7 @@ def ref_corners(project, w, h, x0=0.0, y0=0.0):
     return [project(x0, y0), project(x0 + w, y0), project(x0 + w, y0 + h), project(x0, y0 + h)]
 
 
-@pytest.mark.parametrize("ref,w,h", [("marker10", 10, 10), ("marker18", 18, 18), ("a4", 29.7, 21.0), ("card", 8.56, 5.398)])
+@pytest.mark.parametrize("ref,w,h", [("a4", 29.7, 21.0), ("card", 8.56, 5.398)])
 @pytest.mark.parametrize("yaw,pitch", [(0, 0), (25, 0), (-20, 15), (10, -25)])
 def test_measure_recovers_true_length(ref, w, h, yaw, pitch):
     """參考物與被測邊在同一平面：不同參考物、不同拍攝角度都能還原真實長度（容許 0.1 cm 的數值誤差）。"""
@@ -61,17 +61,17 @@ def test_rectangle_orientation_follows_long_side():
 def test_pixels_are_not_centimetres():
     """同樣的實際長度，站遠一點拍（像素變少）結果仍相同：換算靠參考物，不是把像素當公分。"""
     near, far = camera(dist=150), camera(dist=300)
-    a = pm.evaluate(ref_corners(near, 18, 18), "marker18", near(-40, 10), near(40, 10), 1600, 1200)
-    b = pm.evaluate(ref_corners(far, 18, 18), "marker18", far(-40, 10), far(40, 10), 1600, 1200)
+    a = pm.evaluate(ref_corners(near, 29.7, 21.0), "a4", near(-40, 10), near(40, 10), 1600, 1200)
+    b = pm.evaluate(ref_corners(far, 29.7, 21.0), "a4", far(-40, 10), far(40, 10), 1600, 1200)
     assert a["cm"] == pytest.approx(80, abs=0.1) and b["cm"] == pytest.approx(80, abs=0.1)
     assert b["error_cm"] > a["error_cm"]  # 遠拍時參考物較小，估計誤差較大
 
 
 def test_error_grows_with_extrapolation():
     project = camera(10, 5)
-    corners = ref_corners(project, 10, 10)
-    short = pm.evaluate(corners, "marker10", project(-10, 15), project(10, 15), 1600, 1200)
-    long_ = pm.evaluate(corners, "marker10", project(-35, 15), project(35, 15), 1600, 1200)
+    corners = ref_corners(project, 29.7, 21.0)
+    short = pm.evaluate(corners, "a4", project(-10, 15), project(10, 15), 1600, 1200)
+    long_ = pm.evaluate(corners, "a4", project(-60, 15), project(60, 15), 1600, 1200)
     assert long_["error_cm"] > short["error_cm"]
 
 
@@ -80,20 +80,22 @@ def test_rejects_unreliable_measurements():
     corners = ref_corners(project, 8.56, 5.398)
     with pytest.raises(pm.MeasureError, match="倍"):  # 卡片只能量到約 8 倍（68 cm）
         pm.evaluate(corners, "card", project(-35, 0), project(35, 0), 1600, 1200)
-    tiny = ref_corners(camera(dist=900), 10, 10)
+    tiny = ref_corners(camera(dist=400), 8.56, 5.398)   # 卡片短邊只有約 20 px
     with pytest.raises(pm.MeasureError, match="太小"):
-        pm.evaluate(tiny, "marker10", tiny[0], tiny[2], 1600, 1200)
+        pm.evaluate(tiny, "card", tiny[0], tiny[2], 1600, 1200)
     with pytest.raises(pm.MeasureError, match="順序|凸"):
         pm.evaluate([corners[0], corners[2], corners[1], corners[3]], "card", project(0, 0), project(30, 0), 1600, 1200)
     with pytest.raises(pm.MeasureError, match="超出"):
         pm.evaluate([(c[0] + 2000, c[1]) for c in corners], "card", project(0, 0), project(30, 0), 1600, 1200)
     with pytest.raises(pm.MeasureError, match="太斜"):
-        pm.evaluate([(100, 100), (900, 100), (600, 400), (400, 400)], "marker10",  # 上邊 800 px、下邊 200 px
+        pm.evaluate([(100, 100), (900, 100), (600, 400), (400, 400)], "a4",  # 上邊 800 px、下邊 200 px
                     (100, 500), (900, 500), 1600, 1200)
     with pytest.raises(pm.MeasureError, match="太近"):
-        pm.evaluate(ref_corners(project, 18, 18), "marker18", project(5, 5), project(5.05, 5), 1600, 1200)
+        pm.evaluate(ref_corners(project, 29.7, 21.0), "a4", project(5, 5), project(5.05, 5), 1600, 1200)
     with pytest.raises(pm.MeasureError, match="不支援"):
         pm.evaluate(corners, "coin", project(0, 0), project(30, 0), 1600, 1200)
+    with pytest.raises(pm.MeasureError, match="不支援"):   # 列印校正標記已停用
+        pm.evaluate(corners, "marker18", project(0, 0), project(30, 0), 1600, 1200)
 
 
 # ---------- API ----------
@@ -103,10 +105,10 @@ def _jpeg(w=1600, h=1200):
     return buf.getvalue()
 
 
-def _payload(front=None, side=None, reference="marker18", tweak=None):
+def _payload(front=None, side=None, reference="a4", tweak=None):
     """正面照量寬、高；側面照量長。數值由同一套計算產生（模擬前端顯示給使用者的值）。"""
     front, side = front or camera(8, 4), side or camera(-12, 6)
-    fc, sc = ref_corners(front, 18, 18), ref_corners(side, 18, 18)
+    fc, sc = ref_corners(front, 29.7, 21.0), ref_corners(side, 29.7, 21.0)
     sides = {
         "width": {"photo": 0, "points": [front(-10, 40), front(50, 40)]},    # 60 cm
         "height": {"photo": 0, "points": [front(-10, -5), front(-10, 40)]},  # 45 cm
@@ -146,7 +148,7 @@ def test_photo_measurement_saved_after_server_recomputes(client, H):
     _confirm_desc(client, h, iid)
     publish(client, iid, h)
     ref = client.get(f"/api/items/{iid}", headers=H["staff"]).json()["ai_reference"]["photo"]
-    assert ref["reference"] == "marker18" and ref["sides"]["width"]["cm"] == 60.0 and len(ref["photos"]) == 2
+    assert ref["reference"] == "a4" and ref["sides"]["width"]["cm"] == 60.0 and len(ref["photos"]) == 2
     name = ref["photos"][0]["file"]
     assert (MEASURE_DIR / name).is_file() and not (UPLOAD_DIR / name).exists()
     url = ref["photos"][0]["url"]
@@ -179,6 +181,10 @@ def test_photo_measurement_rejects_mismatch_and_unreliable(client, H):
     def missing_side(d):
         d["sides"].pop("height")
     assert _post(client, h, iid, _payload(tweak=missing_side)).status_code == 400
+
+    def marker(d):  # 列印校正標記已停用：只接受 A4 與卡片
+        d["reference"] = "marker18"
+    assert _post(client, h, iid, _payload(tweak=marker)).status_code == 422
 
     def card_too_far(d):  # 用卡片量 60 cm 以上會超過可靠範圍
         d["reference"] = "card"

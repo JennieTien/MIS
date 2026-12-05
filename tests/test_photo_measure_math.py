@@ -42,7 +42,7 @@ def run_py(corners, ref, p1, p2, source="manual"):
 def cases():
     """各種參考物、角度、距離、量測方向，以及一些點選位置隨機偏移（模擬手點不準）的情況。"""
     rng = random.Random(20261205)  # 固定種子：每次測試輸入相同
-    sizes = {"marker10": (10, 10), "marker18": (18, 18), "a4": (29.7, 21.0), "card": (8.56, 5.398)}
+    sizes = {"a4": (29.7, 21.0), "card": (8.56, 5.398)}
     out = []
     for ref, (yaw, pitch), dist, length in itertools.product(
             sizes, [(0, 0), (20, 0), (-15, 12), (8, -20), (35, 10)], [100, 180, 320], [20, 45, 90, 140]):
@@ -82,16 +82,17 @@ def test_js_and_python_agree_on_every_case(js):
 def test_rejection_messages_match(js):
     cam = camera(dist=100)
     card = [list(c) for c in ref_corners(cam, 8.56, 5.398)]
-    marker = [list(c) for c in ref_corners(camera(), 18, 18)]
+    a4 = [list(c) for c in ref_corners(camera(), 29.7, 21.0)]
     bad = [
         ("card", card, list(cam(-35, 0)), list(cam(35, 0))),                       # 超過倍數
-        ("marker10", [list(c) for c in ref_corners(camera(dist=900), 10, 10)], [100, 100], [900, 100]),  # 太小
+        ("card", [list(c) for c in ref_corners(camera(dist=400), 8.56, 5.398)], [100, 100], [900, 100]),  # 太小
         ("card", [card[0], card[2], card[1], card[3]], [100, 100], [500, 100]),   # 順序錯
-        ("marker10", [[100, 100], [900, 100], [600, 400], [400, 400]], [100, 500], [900, 500]),  # 太斜
-        ("marker18", marker, [5, 5], [5, 5]),                                       # 端點太近
-        ("marker18", marker, [-5, 5], [500, 5]),                                    # 端點超出
-        ("coin", marker, [100, 100], [500, 100]),                                   # 不支援
-        ("marker18", [[c[0] + 3000, c[1]] for c in marker], [100, 100], [500, 100]),  # 角超出
+        ("a4", [[100, 100], [900, 100], [600, 400], [400, 400]], [100, 500], [900, 500]),  # 太斜
+        ("a4", a4, [5, 5], [5, 5]),                                                 # 端點太近
+        ("a4", a4, [-5, 5], [500, 5]),                                              # 端點超出
+        ("coin", a4, [100, 100], [500, 100]),                                       # 不支援
+        ("marker18", a4, [100, 100], [500, 100]),                                   # 校正標記已停用
+        ("a4", [[c[0] + 3000, c[1]] for c in a4], [100, 100], [500, 100]),          # 角超出
     ]
     for ref, corners, p1, p2 in bad:
         a, b = run_js(js, corners, ref, p1, p2), run_py(corners, ref, p1, p2)
@@ -153,7 +154,7 @@ def test_rect_aspect_recovers_true_ratio_under_perspective(detect_js):
 
 def test_auto_corners_have_smaller_error_except_card(js):
     """自動辨識的角點不確定度較小（1.0 px）；卡片不自動辨識，傳 auto 也以手動（1.5 px）計算。"""
-    for ref, size, dist in (("marker18", (18, 18), 150), ("card", (8.56, 5.398), 60)):
+    for ref, size, dist in (("a4", (29.7, 21.0), 200), ("card", (8.56, 5.398), 60)):
         cam = camera(10, 5, dist=dist)
         corners = [list(c) for c in ref_corners(cam, *size)]
         p1, p2 = list(cam(-10, 12)), list(cam(20, 12))

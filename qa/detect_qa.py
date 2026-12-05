@@ -43,8 +43,6 @@ rng = random.Random(20261205)
 # ---------- 場景：平面上的背景、箱子、參考物（單位 cm，原點在場景中央） ----------
 SCENES = {
     # 參考物、場景寬高、箱子 (x0, y0, x1, y1)、參考物左上角位置
-    "marker10": dict(size=(10, 10), scene=(80, 60), box=(-30, -22, 30, 22), ref_at=(-26, -2)),
-    "marker18": dict(size=(18, 18), scene=(150, 110), box=(-60, -45, 60, 45), ref_at=(-52, -10)),
     "a4": dict(size=(21.0, 29.7), scene=(150, 110), box=(-60, -45, 60, 45), ref_at=(-52, -20)),
     "card": dict(size=(8.56, 5.398), scene=(50, 38), box=(-20, -14, 20, 14), ref_at=(-16, 0)),
 }
@@ -70,13 +68,7 @@ def plane_image(ref, light_bg=False, with_ref=True):
     if with_ref:
         rx, ry = sc["ref_at"]
         w, h = sc["size"]
-        if ref.startswith("marker"):
-            ox, oy, s = rx, ry, w  # 黑框外緣邊長 = 標記尺寸；外圍再留 1.2 cm 紙張白邊
-            d.rectangle([to_px(ox - 1.2, oy - 1.2), to_px(ox + s + 1.2, oy + s + 1.2)], fill=(250, 250, 250))
-            d.rectangle([to_px(ox, oy), to_px(ox + s, oy + s)], fill=(15, 15, 15))
-            d.rectangle([to_px(ox + 0.15 * s, oy + 0.15 * s), to_px(ox + 0.85 * s, oy + 0.85 * s)], fill=(250, 250, 250))
-            d.rectangle([to_px(ox + 0.35 * s, oy + 0.35 * s), to_px(ox + 0.65 * s, oy + 0.65 * s)], fill=(15, 15, 15))
-        elif ref == "a4":
+        if ref == "a4":
             d.rectangle([to_px(rx, ry), to_px(rx + w, ry + h)], fill=(246, 246, 242))
         else:  # 卡片：圓角、彩色卡面與幾行字
             d.rounded_rectangle([to_px(rx, ry), to_px(rx + w, ry + h)], radius=0.32 * PX_PER_CM, fill=(40, 110, 180))
@@ -229,7 +221,7 @@ with sync_playwright() as p:
                 if le is not None:
                     len_errs.append(le)
                 # 通過：角點位置正確，而且（量測被判為不可靠而拒絕，或實際誤差落在畫面顯示的估計誤差內）
-                # 注意：標記比商品小很多時，1 px 的角點誤差會被放大成約 1 cm，這正是估計誤差要反映的事
+                # 注意：參考物比商品小很多時，1 px 的角點誤差會被放大成約 1 cm，這正是估計誤差要反映的事
                 ok = ce <= 3.0 and (le is None or le <= max(m["error_cm"], 0.3))
                 record(ref, name, ok, f"角點誤差 {ce:.2f}px、箱寬 {m.get('cm')} cm（實際 {true_len}）"
                                       f"{'、估計誤差 ±' + str(m.get('error_cm')) if m.get('ok') else '、' + str(m.get('error'))}、{r['ms']}ms")
@@ -257,8 +249,8 @@ with sync_playwright() as p:
         false_pos[ref] = f"{fp}/{len(angles)}"
 
     print("\n## 其他情況")
-    jpeg, *_ = render("marker10", 0, 0, "dark")
-    r = detect(jpeg, "marker10")
+    jpeg, *_ = render("a4", 0, 0, "dark")
+    r = detect(jpeg, "a4")
     record("其他", "畫面太暗時提示光線不足", not r["found"] and "太暗" in r.get("reason", ""), r.get("reason"))
     jpeg, truth, endpoints, true_len = render("a4", 10, 5, "normal", light_bg=True)
     r = detect(jpeg, "a4", endpoints)

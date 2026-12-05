@@ -50,7 +50,7 @@ export DX_REVIEWER_PASSWORD_HASH='pbkdf2_sha256$...'   # 保留單引號
 
 | 方式 | iPhone Safari | Android Chrome |
 |---|---|---|
-| 參考物拍照（校正標記／A4／卡片） | ✅ | ✅ |
+| 參考物拍照（A4 紙／標準卡片） | ✅ | ✅ |
 | AR 測量（WebXR） | ❌ iOS 瀏覽器不支援 WebXR（LiDAR 機型也一樣） | ✅ 需支援 ARCore 的手機 |
 
 手機開相機需要 **HTTPS**（或 `localhost`）。最簡單的方式是用 GitHub Codespaces 取得 HTTPS 網址，iPhone 與 Android 都能用：
@@ -66,9 +66,10 @@ export DX_REVIEWER_PASSWORD_HASH='pbkdf2_sha256$...'   # 保留單引號
    - 連接埠預設是 Private：手機瀏覽器需要先登入同一個 GitHub 帳號
    - 也可以改成 Public（右鍵 → Port Visibility → Public），手機就不用登入 GitHub；但開發模式下**任何拿到網址的人都能登入任何帳號**，測完請改回 Private 或停止 Codespace
 4. 用 `seller.demo@g.nccu.edu.tw` 登入，先建立一件草稿商品
-5. 準備參考物：電腦打開 `#/marker` 列印校正標記，**列印比例選 100%（實際大小）**，印好後用尺量紙上的檢查線，必須是 10 cm；或使用 A4 紙、標準尺寸卡片（信用卡大小）
+5. 準備參考物：一張平整的 A4 白紙（可自動辨識），或學生證、悠遊卡等標準尺寸卡片（需手動對準四角）
 6. 測量（拿一個紙箱，先用捲尺量好長寬高）：
    - 把參考物貼在紙箱正面，拍正面量寬、高；再把參考物貼在側面，拍側面量長
+   - 相機畫面左下角有參考物定位框（A4 直放 210 × 297 mm、卡片 85.6 × 53.98 mm，可按「↻ 直放／橫放」切換）：把 A4 紙或卡片放進框內、邊緣對齊框線，再讓紙箱也在畫面中；A4 對齊時框線變綠、「對齊」狀態燈亮起
    - 確認參考物四角（可拖曳，有放大鏡）→ 點選紙箱兩端 → 三邊量完按「確認並帶回表單」
    - Android Chrome 另外試「使用 AR 測量」
 7. 與捲尺的數值比對，結果填在 TEST_REPORT.md 第 10 節的實機結果表

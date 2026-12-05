@@ -473,6 +473,10 @@ with sync_playwright() as p:
         check(f"[{vp}] 審核密碼錯誤無法登入", "仍在登入頁", page.url.split("#")[-1], page.url.endswith("#/review/login"))
         page.fill("#rp", args.reviewer_pass)
         page.click("#rf button[type=submit]")
+        try:  # 等登入後的導向完成再檢查（避免太早讀到網址）
+            page.wait_for_function("location.hash.startsWith('#/review/overview')", timeout=8000)
+        except Exception:
+            pass
         settle(page)
         errs.clear()  # 未登入時的 401 與刻意輸入錯誤密碼屬預期
         otxt = page.inner_text("#view")
@@ -681,9 +685,9 @@ with sync_playwright() as p:
             page.click("#cam-start")
             page.wait_for_selector("[data-ref]", timeout=10000)
             settle(page, 300)
-            check(f"[{vp}] 不支援 AR（{why}）：測量頁說明原因、只提供參考物拍照", "#m-ar-na 有原因、沒有 AR 按鈕、4 種參考物",
+            check(f"[{vp}] 不支援 AR（{why}）：測量頁說明原因、只提供參考物拍照", "#m-ar-na 有原因、沒有 AR 按鈕、2 種參考物（A4、卡片）",
                   page.inner_text("#m-ar-na")[:50] if page.locator("#m-ar-na").count() else "無",
-                  page.locator("#m-ar-na").count() == 1 and page.locator("#m-ar-start").count() == 0 and page.locator("[data-ref]").count() == 4)
+                  page.locator("#m-ar-na").count() == 1 and page.locator("#m-ar-start").count() == 0 and page.locator("[data-ref]").count() == 2)
             if mode == "none":
                 inspect_page(page, errs, f"[{vp}] 測量頁（不支援 AR）畫面正常", f"{vp}_measure_no_ar")
             page.click("#m-manual")
@@ -734,8 +738,8 @@ with sync_playwright() as p:
               "支援 AR" in page.inner_text("#camera-panel") and "參考物" in page.inner_text("#camera-panel"))
         page.click("#cam-start")
         page.wait_for_selector("#m-ar-start", timeout=10000)
-        check(f"[{vp}] 測量頁顯示 AR 測量（不需參考物）與參考物拍照兩種方式", "有 AR 按鈕與 4 種參考物", page.inner_text("#m-ar-start"),
-              page.inner_text("#m-ar-start") == "使用 AR 測量" and page.locator("[data-ref]").count() == 4)
+        check(f"[{vp}] 測量頁顯示 AR 測量（不需參考物）與參考物拍照兩種方式", "有 AR 按鈕與 2 種參考物（A4、卡片）", page.inner_text("#m-ar-start"),
+              page.inner_text("#m-ar-start") == "使用 AR 測量" and page.locator("[data-ref]").count() == 2)
         page.click("#m-ar-start")
         page.wait_for_selector(".ar-overlay", timeout=5000)
         page.wait_for_timeout(200)

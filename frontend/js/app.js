@@ -9,7 +9,6 @@ const ROUTES = [
   ["item/:id", { load: () => import("./pages/item.js") }],
   ["openday", { load: () => import("./pages/openday.js") }],
   ["donate", { load: () => import("./pages/donate.js") }],
-  ["marker", { load: () => import("./pages/marker.js") }],  // 列印拍照測量用的校正標記（不需登入）
   ["transactions", { load: () => import("./pages/transactions.js"), auth: true }],
   ["sell", { load: () => import("./pages/sell.js"), auth: true, roles: ["seller"] }],
   ["sell/:id", { load: () => import("./pages/sell.js"), auth: true, roles: ["seller"] }],

@@ -1,6 +1,6 @@
 """手機相機測量頁（#/measure/:id）介面測試：Playwright + Microsoft Edge（headless）+ 假相機。
 
-假相機播放合成的「商品正面 + 校正標記」影片（qa/synth_scene.py，箱子實際尺寸已知），
+假相機播放合成的「商品正面 + A4 紙」影片（qa/synth_scene.py，箱子實際尺寸已知），
 側面照片用「從相簿選擇」上傳合成照片。測試實際操作整個流程：選參考物 → 拍照 → 自動辨識 → 確認四角
 → 在照片上點兩端 → 即時結果 → 確認並帶回表單 → 後端重算後儲存；並測錯誤情況與權限。
 注意：合成影像不能代表真實手機鏡頭，實際準確度需實機測試。
@@ -34,7 +34,8 @@ args = ap.parse_args()
 B = args.base.rstrip("/")
 SHOTS = Path(args.shots)
 SHOTS.mkdir(parents=True, exist_ok=True)
-api = httpx.Client(base_url=B, timeout=60)
+# 不重複使用閒置連線：瀏覽器測試等待較久時，伺服器會關閉閒置的 keep-alive 連線，重用會出現 ReadError（與受測程式無關）
+api = httpx.Client(base_url=B, timeout=60, limits=httpx.Limits(max_keepalive_connections=0))
 RESULTS, SECTION = [], [""]
 
 
@@ -69,8 +70,8 @@ def new_item():
 
 # ---------- 合成照片：正面（假相機影片）與側面（相簿上傳） ----------
 FRONT_W, FRONT_H, SIDE_L = 60.0, 45.0, 50.0
-front, FI = scene_photo(box_w=FRONT_W, box_h=FRONT_H, ref="marker18", ref_at=(3, 24), yaw=12, pitch=6, size=(1280, 720), seed=3)
-side, SI = scene_photo(box_w=SIDE_L, box_h=FRONT_H, ref="marker18", ref_at=(3, 24), yaw=-10, pitch=5, size=(1600, 1200), seed=4)
+front, FI = scene_photo(box_w=FRONT_W, box_h=FRONT_H, ref="a4", ref_at=(3, 20), yaw=12, pitch=6, size=(1280, 720), seed=3)
+side, SI = scene_photo(box_w=SIDE_L, box_h=FRONT_H, ref="a4", ref_at=(3, 20), yaw=-10, pitch=5, size=(1600, 1200), seed=4)
 card_scene, CI = scene_photo(box_w=40, box_h=28, ref="card", ref_at=(4, 16), yaw=8, pitch=4, size=(1280, 720), seed=5)
 Y4M = SHOTS / "_front.y4m"
 write_y4m(front, Y4M)
@@ -100,8 +101,8 @@ with sync_playwright() as p:
           const _f = window.fetch;
           window.fetch = (u, o) => {{ if (o && o.body instanceof FormData && o.body.get('payload')) window.__payload = o.body.get('payload'); return _f(u, o); }};""")
 
-    def open_page(browser, tok, path):
-        ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, has_touch=True)
+    def open_page(browser, tok, path, viewport=None):
+        ctx = browser.new_context(viewport=viewport or {"width": 390, "height": 844}, device_scale_factor=2, has_touch=True)
         login_as(ctx, tok)
         page = ctx.new_page()
         errors = []
@@ -109,6 +110,38 @@ with sync_playwright() as p:
         page.goto(f"{B}/#/{path}")
         page.wait_for_selector("#view .page-title, #view .empty", timeout=15000)
         return page, errors
+
+    GUIDE_JS = """() => {
+      const v = document.querySelector('.measure-cam video'), g = document.querySelector('#mc-guide');
+      const bar = document.querySelector('.measure-cam .cam-bottom'), hud = document.querySelector('.measure-cam .cam-hud');
+      const vr = v.getBoundingClientRect(), s = Math.min(vr.width / v.videoWidth, vr.height / v.videoHeight);
+      const cw = v.videoWidth * s, ch = v.videoHeight * s, cx = vr.left + (vr.width - cw) / 2, cy = vr.top + (vr.height - ch) / 2;
+      const gr = g.getBoundingClientRect(), hr = hud.getBoundingClientRect();
+      return { g: [gr.left, gr.top, gr.width, gr.height], c: [cx, cy, cw, ch], barTop: bar.getBoundingClientRect().top,
+        hud: [hr.left, hr.top, hr.right, hr.bottom], hidden: g.classList.contains('hidden'), display: getComputedStyle(g).display,
+        pe: getComputedStyle(g).pointerEvents, tips: document.querySelector('#mc-tips').innerText, label: g.innerText };
+    }"""
+
+    def guide_checks(page, tag, ratio, name, it, check_hud=False):
+        """相機畫面上的定位框：看得到、比例正確、在影片顯示範圍的左下角、不擋住操作、提示文字齊全。"""
+        page.wait_for_function("!document.querySelector('#mc-guide').classList.contains('hidden')", timeout=10000)
+        d = page.evaluate(GUIDE_JS)
+        gx, gy, gw, gh = d["g"]
+        cx, cy, cw, ch = d["c"]
+        check(f"{tag}：相機畫面顯示定位框（疊在影像上、不攔截點擊）", not d["hidden"] and d["display"] != "none" and d["pe"] == "none", d["label"])
+        check(f"{tag}：定位框依實際長寬比", abs(gw / gh - ratio) / ratio < 0.02, f"{gw:.1f}×{gh:.1f} = {gw / gh:.4f}（應為 {ratio:.4f}）")
+        bottom_limit = min(cy + ch, d["barTop"])
+        in_left = cx <= gx <= cx + 0.1 * cw
+        in_bottom = gy + gh <= bottom_limit + 0.5 and bottom_limit - (gy + gh) <= 0.1 * ch + 8
+        check(f"{tag}：定位框在影片顯示範圍的左下角、在按鈕列上方", in_left and in_bottom and gy >= cy,
+              f"框 ({gx:.0f},{gy:.0f},{gw:.0f},{gh:.0f})、影片 ({cx:.0f},{cy:.0f},{cw:.0f},{ch:.0f})、按鈕列 {d['barTop']:.0f}")
+        tips = [f"請將{name}放置於左下角參考框內", f"請盡量讓{it}邊緣與框線對齊", f"請保持{it}平整，避免傾斜或遮擋", f"請確認欲測量的物品與{name}同時出現在畫面中"]
+        check(f"{tag}：顯示四項拍攝提示", all(t in d["tips"] for t in tips), d["tips"].replace("\n", "／"))
+        if check_hud:
+            hl, ht, hr_, hb = d["hud"]
+            overlap = not (gx + gw <= hl or gx >= hr_ or gy + gh <= ht or gy >= hb)
+            check(f"{tag}：提示框沒有蓋住定位框", not overlap, f"提示框 {[round(v) for v in d['hud']]}")
+        return d
 
     def click_photo(page, sel, pt, photo_w):
         """在照片編輯器上點照片像素座標 pt。"""
@@ -125,16 +158,16 @@ with sync_playwright() as p:
         m = re.search(r"([\d.]+)\s*cm\s*±([\d.]+)", text.replace("\n", " "))
         return (float(m.group(1)), float(m.group(2))) if m else (None, None)
 
-    # =============== 完整流程：校正標記 18 cm ===============
-    section("完整流程（校正標記 18 cm、假相機 + 相簿照片）")
+    # =============== 完整流程：A4 紙 ===============
+    section("完整流程（A4 紙、假相機 + 相簿照片）")
     iid = new_item()
     br = launch(Y4M)
     page, errors = open_page(br, seller, f"measure/{iid}")
-    check("測量頁開啟，顯示四種參考物", page.locator("[data-ref]").count() == 4)
+    check("測量頁開啟，顯示兩種參考物（A4 紙、標準卡片）", page.locator("[data-ref]").count() == 2)
     check("未選參考物前不能拍照", page.locator("[data-shoot=front]").is_disabled())
     check("未完成前「確認並帶回表單」不能按", page.locator("#m-confirm").is_disabled())
     page.screenshot(path=str(SHOTS / "m1_overview.png"), full_page=True)
-    page.click("[data-ref=marker18]")
+    page.click("[data-ref=a4]")
     check("選擇參考物後可以拍照", page.locator("[data-shoot=front]").is_enabled())
 
     page.click("[data-shoot=front]")
@@ -143,18 +176,33 @@ with sync_playwright() as p:
     found = False
     while time.time() - t0 < 40:
         txt = page.locator("#mc-msg").inner_text()
-        if "偵測到參考物" in txt or "可以拍攝" in txt:
+        if "偵測到參考物" in txt or "可以拍攝" in txt or "直接拍攝" in txt:
             found = True
             break
         page.wait_for_timeout(300)
     check("即時預覽偵測到參考物（含 OpenCV 載入）", found, f"{time.time() - t0:.1f} 秒；訊息：{page.locator('#mc-msg').inner_text()}")
     check("偵測狀態燈「參考物」亮起", "on" in (page.locator('[data-c="ref"]').get_attribute("class") or ""))
+    guide_checks(page, "A4 相機（直向手機）", 21.0 / 29.7, " A4 紙", "紙張")
+    check("A4 相機：有「對齊」狀態燈", page.locator('[data-c="align"]').count() == 1)
+    page.click("#mc-rotate")
+    page.wait_for_timeout(150)
+    gr = page.evaluate(GUIDE_JS)["g"]
+    check("按「直放／橫放」後定位框改為橫放的 A4 比例", abs(gr[2] / gr[3] - 29.7 / 21.0) / (29.7 / 21.0) < 0.02, f"{gr[2] / gr[3]:.4f}")
+    page.click("#mc-rotate")
+    page.wait_for_timeout(150)
+    gr = page.evaluate(GUIDE_JS)["g"]
+    check("再按一次回到直放", abs(gr[2] / gr[3] - 21.0 / 29.7) / (21.0 / 29.7) < 0.02, f"{gr[2] / gr[3]:.4f}")
     page.screenshot(path=str(SHOTS / "m2_camera.png"))
     page.click("#mc-shot")
     page.wait_for_selector("#c-editor .pe-canvas")
     page.wait_for_function("document.querySelector('#c-status').textContent.trim().length > 0 && !document.querySelector('#c-status').textContent.includes('辨識參考物中')", timeout=30000)
     st = page.locator("#c-status").inner_text()
     check("拍照後自動找到參考物", "已自動找到參考物" in st, st)
+    check("結果確認：顯示與定位框的對齊程度與換算比例", page.locator("#c-align").count() == 1 and "定位框" in page.locator("#c-align").inner_text()
+          and "像素 / 公分" in page.locator("#c-scale").inner_text(), st.replace("\n", " ")[:160])
+    gq = json.loads(page.locator("#c-editor").get_attribute("data-guide") or "null")
+    check("結果確認：照片上畫出拍攝時的定位框（照片座標、A4 比例）", gq is not None
+          and abs((gq[1][0] - gq[0][0]) / (gq[3][1] - gq[0][1]) - 21.0 / 29.7) < 0.02 and gq[0][0] < 1280 * 0.12 and gq[3][1] > 720 * 0.6, gq)
     check("相機已關閉（沒有殘留的相機畫面）", page.locator(".cam-overlay").count() == 0)
     page.screenshot(path=str(SHOTS / "m3_corners.png"), full_page=True)
     page.click("#c-ok")
@@ -223,6 +271,8 @@ with sync_playwright() as p:
     page.wait_for_selector("#c-editor .pe-canvas")
     page.wait_for_function("!document.querySelector('#c-status').textContent.includes('辨識參考物中')", timeout=30000)
     check("相簿照片也能自動找到參考物", "已自動找到參考物" in page.locator("#c-status").inner_text(), page.locator("#c-status").inner_text())
+    check("相簿照片：說明不是用定位框拍的、不畫定位框", "不是用定位框拍的" in page.locator("#c-align").inner_text()
+          and page.locator("#c-editor").get_attribute("data-guide") is None)
     page.click("#c-ok")
     page.wait_for_selector("#p-editor .pe-canvas")
     click_photo(page, "#p-editor .pe-canvas", SI["box"]["left_mid"], 1600)
@@ -236,7 +286,7 @@ with sync_playwright() as p:
     page.screenshot(path=str(SHOTS / "m6_result.png"), full_page=True)
 
     # 換參考物會先確認
-    page.click("[data-ref=a4]")
+    page.click("[data-ref=card]")
     page.wait_for_selector("#modal-root .modal, #modal-root [role=dialog], #modal-root button", timeout=5000)
     check("已有照片時更換參考物會先詢問", "重新拍照" in page.locator("#modal-root").inner_text())
     cancel = page.locator("#modal-root button", has_text="取消")
@@ -306,7 +356,7 @@ with sync_playwright() as p:
         page.wait_for_function("[...document.querySelectorAll('.mphoto')].length === 2 && [...document.querySelectorAll('.mphoto')].every(c => c.width > 0)", timeout=15000)
         txt = page.locator("#insp-area").inner_text()
         check("品管頁顯示參考物拍照測量的長寬高、誤差與角點來源",
-              all(x in txt for x in ("參考物拍照測量", "校正標記 18 cm", f"長 {l_cm} cm", "自動辨識")), txt[txt.find("參考物拍照"):][:120])
+              all(x in txt for x in ("參考物拍照測量", "A4 紙", f"長 {l_cm} cm", "自動辨識")), txt[txt.find("參考物拍照"):][:120])
         check("品管頁畫出 2 張測量照片（參考物框與量測線）", page.locator(".mphoto").count() == 2)
         page.locator("#mphotos").screenshot(path=str(SHOTS / "m8_staff_photos.png"))
         check("品管頁沒有 JavaScript 錯誤", not errors, errors)
@@ -323,16 +373,26 @@ with sync_playwright() as p:
     page.wait_for_selector(".measure-cam video")
     page.wait_for_function("document.querySelector('#mc-msg').textContent.includes('卡片')", timeout=15000)
     check("預覽時說明卡片要拍照後手動對準", "手動對準" in page.locator("#mc-msg").inner_text(), page.locator("#mc-msg").inner_text())
+    guide_checks(page, "卡片相機", 8.56 / 5.398, "卡片", "卡片")
+    check("卡片相機：不顯示「對齊」狀態燈（卡片不自動辨識）", page.locator('[data-c="align"]').count() == 0)
+    page.screenshot(path=str(SHOTS / "m7_card_camera.png"))
     page.click("#mc-shot")
     page.wait_for_selector("#c-editor .pe-canvas")
     page.wait_for_timeout(300)
     check("拍照後請使用者手動對準卡片", "請手動對準卡片" in page.locator("#c-status").inner_text())
-    # 把預設在中央的四個角拖到卡片的四個角
+    check("卡片：說明圓點起始位置是定位框、不代表卡片實際位置", "不代表卡片的實際位置" in page.locator("#c-start").inner_text())
+    start = json.loads(page.locator("#c-editor").get_attribute("data-guide") or "null")
+    check("卡片：照片上的定位框為卡片比例", start is not None and abs((start[1][0] - start[0][0]) / (start[3][1] - start[0][1]) - 8.56 / 5.398) < 0.02, start)
+    # 沒有移動四個角就按確認：先跳出確認，不直接把定位框當成卡片
+    page.click("#c-ok")
+    page.wait_for_selector("#cd-ok", timeout=5000)
+    check("卡片：四個角沒移動就確認時，先提醒可能沒對準", "還沒有移動" in page.locator("#modal-root").inner_text())
+    page.locator("#modal-root [data-close]").click()
+    page.wait_for_timeout(200)
+    check("卡片：取消後仍在對準畫面", page.locator("#c-editor .pe-canvas").count() == 1 and page.locator("#p-editor").count() == 0)
+    # 把起始位置（定位框）的四個角拖到卡片實際的四個角
     box = page.locator("#c-editor .pe-canvas").bounding_box()
     s = box["width"] / 1280
-    w, h = 1280, 720
-    sz = min(w, h) * 0.18
-    start = [(w / 2 - sz, h / 2 - sz), (w / 2 + sz, h / 2 - sz), (w / 2 + sz, h / 2 + sz), (w / 2 - sz, h / 2 + sz)]
     for (sx, sy), (tx, ty) in zip(start, CI["ref"]):
         page.mouse.move(box["x"] + sx * s, box["y"] + sy * s)
         page.mouse.down()
@@ -368,7 +428,7 @@ with sync_playwright() as p:
         t0, msg = time.time(), ""
         while time.time() - t0 < 30:
             msg = page.locator("#mc-msg").inner_text()
-            if ("偵測到參考物" in msg or "可以拍攝" in msg) if expect_found else ("太暗" in msg):
+            if ("偵測到參考物" in msg or "可以拍攝" in msg or "直接拍攝" in msg) if expect_found else ("太暗" in msg):
                 break
             page.wait_for_timeout(300)
         page.screenshot(path=str(SHOTS / f"m9_{name}_camera.png"))
@@ -391,26 +451,104 @@ with sync_playwright() as p:
     # A4 白紙（放在箱子正面）
     img, info = scene_photo(box_w=80, box_h=55, ref="a4", ref_at=(4, 28), yaw=10, pitch=5, size=(1280, 720), seed=7)
     br, page, errs, live, status, (cm, err) = camera_case("a4", "a4", img, info, 80)
-    check("A4：即時預覽偵測到 A4 紙", "偵測到參考物" in live or "可以拍攝" in live, live)
+    check("A4：即時預覽偵測到 A4 紙", "偵測到參考物" in live or "可以拍攝" in live or "直接拍攝" in live, live)
     check("A4：拍照後自動找到 A4 紙", "已自動找到參考物" in status, status)
     check("A4：量寬的實際誤差在估計誤差內", cm is not None and abs(cm - 80) <= max(err, 0.3), f"{cm} ±{err}（實際 80）")
     check("A4 流程沒有 JavaScript 錯誤", not errs, errs)
     page.context.close(); br.close()
 
-    # 小標記 10 cm（量小東西）
-    img, info = scene_photo(box_w=30, box_h=22, ref="marker10", ref_at=(2, 10.5), yaw=-12, pitch=8, size=(1280, 720), seed=8)
-    br, page, errs, live, status, (cm, err) = camera_case("marker10", "marker10", img, info, 30)
-    check("小標記 10 cm：拍照後自動找到", "已自動找到參考物" in status, status)
-    check("小標記 10 cm：量寬的實際誤差在估計誤差內", cm is not None and abs(cm - 30) <= max(err, 0.3), f"{cm} ±{err}（實際 30）")
-    page.context.close(); br.close()
+    # 選擇參考物只剩 A4 紙與標準卡片（列印校正標記已停用）
+    br = launch(None, fake_ui=False)
+    ctx = br.new_context(viewport={"width": 390, "height": 844})
+    login_as(ctx, seller)
+    page = ctx.new_page()
+    page.goto(f"{B}/#/measure/{new_item()}")
+    page.wait_for_selector("[data-ref]", timeout=15000)
+    refs = page.eval_on_selector_all("[data-ref]", "els => els.map((e) => e.dataset.ref)")
+    txt = page.inner_text("#view")
+    check("參考物只有 A4 紙與標準卡片，沒有校正標記", refs == ["a4", "card"] and "校正標記" not in txt and "#/marker" not in page.content(), refs)
+    page.goto(f"{B}/#/marker")
+    page.wait_for_timeout(800)
+    check("列印校正標記頁已移除", "列印校正標記" not in page.inner_text("body"), page.url)
+    ctx.close(); br.close()
 
     # 光線不足：畫面太暗時提示，且不會自動給出參考物位置
     from PIL import ImageEnhance
-    img, info = scene_photo(box_w=60, box_h=45, ref="marker18", ref_at=(3, 24), yaw=12, pitch=6, size=(1280, 720), seed=9)
+    img, info = scene_photo(box_w=60, box_h=45, ref="a4", ref_at=(3, 20), yaw=12, pitch=6, size=(1280, 720), seed=9)
     dark = ImageEnhance.Brightness(img).enhance(0.1)
-    br, page, errs, live, status, _ = camera_case("dark", "marker18", dark, info, 60, expect_found=False)
+    br, page, errs, live, status, _ = camera_case("dark", "a4", dark, info, 60, expect_found=False)
     check("太暗：即時預覽提示光線不足", "太暗" in live, live)
     check("太暗：拍照後不自動給位置，說明原因並可手動對準", "沒有自動找到參考物" in status and "太暗" in status, status)
+    page.context.close(); br.close()
+
+    # A4 紙擺在定位框內（正對拍攝）：即時顯示「已對齊」，結果確認顯示對齊良好，並用辨識到的紙張量出正確寬度
+    # 定位框位置依 ref_guide.js 的規則換算（畫面 390×844、影片 1280×720 以 contain 顯示、左下角、邊距 4%）
+    from PIL import Image as _Img, ImageDraw as _Draw
+    VW, VH = 1280, 720
+    ch_css = 390 * VH / VW
+    gh = 0.5 * ch_css; gw = gh * 21.0 / 29.7
+    m = 0.04 * min(390, ch_css)
+    k = VW / 390
+    gx, gy, gw, gh = m * k, (ch_css - m - gh) * k, gw * k, gh * k
+    img = _Img.new("RGB", (VW, VH), (96, 78, 60))
+    dr = _Draw.Draw(img)
+    px_cm = gh / 29.7                                        # 正對拍攝：每公分的像素
+    bx0, bw_cm = gx + gw + 40, 60.0                          # 箱子在紙的右邊，寬 60 cm
+    dr.rectangle([bx0, 120, bx0 + bw_cm * px_cm, 700], fill=(176, 140, 96), outline=(70, 50, 30), width=4)
+    inset = 3                                                # 紙張邊緣幾乎貼齊框線
+    dr.rectangle([gx + inset, gy + inset, gx + gw - inset, gy + gh - inset], fill=(246, 246, 242))
+    aligned_y4m = SHOTS / "_aligned.y4m"
+    write_y4m(img, aligned_y4m)
+    br = launch(aligned_y4m)
+    page, errs = open_page(br, seller, f"measure/{new_item()}")
+    page.click("[data-ref=a4]")
+    page.click("[data-shoot=front]")
+    page.wait_for_selector(".measure-cam video")
+    t0, live = time.time(), ""
+    while time.time() - t0 < 40:
+        live = page.locator("#mc-msg").inner_text()
+        if "已對齊定位框" in live:
+            break
+        page.wait_for_timeout(300)
+    check("A4 擺在定位框內：即時顯示已對齊", "已對齊定位框" in live, live)
+    check("A4 擺在定位框內：「對齊」狀態燈亮起、定位框變綠", "on" in (page.locator('[data-c="align"]').get_attribute("class") or "")
+          and "ok" in (page.locator("#mc-guide").get_attribute("class") or ""))
+    page.screenshot(path=str(SHOTS / "m11_aligned_camera.png"))
+    page.click("#mc-shot")
+    page.wait_for_selector("#c-editor .pe-canvas")
+    page.wait_for_function("!document.querySelector('#c-status').textContent.includes('辨識參考物中')", timeout=30000)
+    st = page.locator("#c-status").inner_text()
+    check("A4 擺在定位框內：結果確認顯示辨識成功、已對齊定位框", "已自動找到參考物" in st and "已對齊定位框" in page.locator("#c-align").inner_text(), st.replace("\n", " ")[:160])
+    scale_txt = page.locator("#c-scale").inner_text()
+    import re as _re
+    mm = _re.search(r"約 ([\d.]+) 像素", scale_txt)
+    check("A4 擺在定位框內：換算比例與實際相符（依辨識到的紙張，不是定位框）", mm is not None and abs(float(mm.group(1)) - (gh - 2 * inset) / 29.7) < 0.3,
+          f"{scale_txt}（紙張實際 {(gh - 2 * inset) / 29.7:.1f} 像素 / 公分）")
+    page.screenshot(path=str(SHOTS / "m11_aligned_corners.png"), full_page=True)
+    page.click("#c-ok")
+    page.wait_for_selector("#p-editor .pe-canvas")
+    mid = 410
+    click_photo(page, "#p-editor .pe-canvas", (bx0, mid), VW)
+    click_photo(page, "#p-editor .pe-canvas", (bx0 + bw_cm * px_cm, mid), VW)
+    cm, err = value_of(result_text(page))
+    # 紙張實際比定位框小一點（內縮 3 px），量測依辨識到的紙張：箱寬應約為 60 × 框高 / 紙高
+    expect = bw_cm * gh / (gh - 2 * inset)
+    check("A4 擺在定位框內：用辨識到的紙張量出箱寬", cm is not None and abs(cm - expect) <= max(err, 0.3), f"{cm} ±{err}（應約 {expect:.1f}）")
+    check("A4 對齊流程沒有 JavaScript 錯誤", not errs, errs)
+    page.context.close(); br.close()
+
+    # 手機橫向：定位框仍在影片左下角、比例正確，提示框不蓋住定位框
+    br = launch(Y4M)
+    page, errs = open_page(br, seller, f"measure/{new_item()}", viewport={"width": 844, "height": 390})
+    page.click("[data-ref=a4]")
+    page.click("[data-shoot=front]")
+    page.wait_for_selector(".measure-cam video")
+    guide_checks(page, "A4 相機（橫向手機）", 21.0 / 29.7, " A4 紙", "紙張", check_hud=True)
+    page.screenshot(path=str(SHOTS / "m10_landscape_camera.png"))
+    page.set_viewport_size({"width": 390, "height": 844})   # 轉回直向：重新配置
+    page.wait_for_timeout(400)
+    guide_checks(page, "A4 相機（轉回直向）", 21.0 / 29.7, " A4 紙", "紙張")
+    check("橫向與轉向時沒有 JavaScript 錯誤", not errs, errs)
     page.context.close(); br.close()
 
     # =============== 錯誤情況與權限 ===============
@@ -424,7 +562,7 @@ with sync_playwright() as p:
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(f"{B}/#/measure/{new_item()}")
     page.wait_for_selector("[data-ref]", timeout=15000)
-    page.click("[data-ref=marker10]")
+    page.click("[data-ref=a4]")
     page.click("[data-shoot=front]")
     page.wait_for_function("!document.querySelector('#mc-msg').textContent.includes('開啟相機中')", timeout=15000)
     m = page.locator("#mc-msg").inner_text()
@@ -451,7 +589,7 @@ with sync_playwright() as p:
     check("其他使用者開啟別人已公開商品的測量頁：顯示不是你的商品", "這不是你的商品" in page.locator("#view").inner_text(),
           page.locator("#view").inner_text()[:60])
     r = api.post(f"/api/seller/items/{draft}/photo-measurement", headers=H(buyer),
-                 data={"payload": json.dumps({"reference": "marker18", "photos": [], "sides": {}})},
+                 data={"payload": json.dumps({"reference": "a4", "photos": [], "sides": {}})},
                  files=[("files", ("a.jpg", b"x", "image/jpeg"))])
     check("其他使用者不能透過 API 寫入別人商品的測量結果", r.status_code in (403, 404), r.status_code)
     ctx.close()

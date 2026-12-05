@@ -164,7 +164,7 @@ export async function render(view, { id, query }) {
           <button type="button" class="method-card" role="radio" data-m="manual">
             ${icon("edit").replace("<svg", '<svg class="mi"')}<strong>手動輸入尺寸</strong><span class="small muted">用捲尺量好後填入長、寬、高</span></button>
           <button type="button" class="method-card" role="radio" data-m="camera">
-            ${icon("ruler").replace("<svg", '<svg class="mi"')}<strong>使用手機測量</strong><span class="small muted">${arInfo.supported ? "AR 測量，或用參考物拍照測量" : "用參考物（校正標記、A4 紙等）拍照測量"}</span></button>
+            ${icon("ruler").replace("<svg", '<svg class="mi"')}<strong>使用手機測量</strong><span class="small muted">${arInfo.supported ? "AR 測量，或用參考物拍照測量" : "用參考物（A4 紙或標準卡片）拍照測量"}</span></button>
         </div>
       </div>
       <div id="mpanel"></div>`);
@@ -234,7 +234,7 @@ export async function render(view, { id, query }) {
           : d.status === "failed" ? `<div class="notice warn small" id="cam-failed">上次手機測量沒有完成，沒有儲存任何尺寸。請重新測量或改用手動輸入。</div>`
           : `<ol class="small ar-guide" id="cam-guide">
               ${arInfo.supported ? "<li>此裝置支援 AR：可以直接用 AR 量測，不需要參考物</li>" : ""}
-              <li>準備參考物：列印的校正標記（建議）、A4 白紙或學生證等標準卡片</li>
+              <li>準備參考物：A4 白紙，或學生證、悠遊卡等標準卡片</li>
               <li>參考物平貼在商品要量的那一面，正面拍一張（量寬、高）、側面拍一張（量長）</li>
               <li>在照片上對準參考物、點商品兩端，確認後自動帶回這裡</li></ol>`}
         <a class="btn block" id="cam-start" href="#/measure/${item.id}">${done || d.status === "failed" ? "重新測量" : "開始測量"}</a>

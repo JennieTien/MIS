@@ -10,7 +10,8 @@ import { cameraDiagnose } from "../camera.js";
 import { assess, frameStats, motionBetween, toGray } from "../camera_quality.js";
 import { AUTO_DETECT, detectReference, loadOpenCV } from "../marker_detect.js";
 import { PhotoEditor } from "../photo_editor.js";
-import { MeasureError, REFERENCE_LABEL, checkCorners, confidenceHint, tryEvaluate } from "../photo_measure_math.js";
+import { GUIDE_SPEC, alignment, alignmentText, normToQuad, placeGuide, toNorm } from "../ref_guide.js";
+import { MeasureError, REFERENCES, REFERENCE_LABEL, checkCorners, confidenceHint, tryEvaluate } from "../photo_measure_math.js";
 import { MEASURE_METHOD, confirmDialog, dims, esc, icon, run, toast } from "../ui.js";
 
 const PLAN = [
@@ -22,11 +23,22 @@ const PLAN = [
 const SIDE_ZH = { length: "長", width: "寬", height: "高" };
 const SIDE_HINT = { width: "點商品正面最左與最右的兩端", height: "點商品正面最上與最下的兩端", length: "點商品側面最前與最後的兩端（深度）" };
 const REFS = [
-  { key: "marker10", desc: "列印的小標記：電風扇、電鍋等小東西", print: 10 },
-  { key: "marker18", desc: "列印的大標記：書桌、衣櫃等大型家具", print: 18 },
-  { key: "a4", desc: "一張平整的 A4 白紙，放在深色表面上", print: 0 },
-  { key: "card", desc: "學生證、悠遊卡等標準卡片（需手動對準四角）", print: 0 },
+  { key: "a4", desc: "一張平整的 A4 白紙，平貼在顏色較深的商品表面上（可自動辨識）" },
+  { key: "card", desc: "學生證、悠遊卡等標準卡片（需手動對準四角）" },
 ];
+/** 相機畫面上的拍攝提示（依參考物）。 */
+function guideTips(ref) {
+  const name = ref === "card" ? "卡片" : " A4 紙", it = ref === "card" ? "卡片" : "紙張";  // A4 前留空格：「請將 A4 紙…」
+  return [`請將${name}放置於左下角參考框內`, `請盡量讓${it}邊緣與框線對齊`, `請保持${it}平整，避免傾斜或遮擋`,
+    `請確認欲測量的物品與${name}同時出現在畫面中`];
+}
+/** 參考物所在位置的換算比例（像素 / 公分），只供使用者參考；量測時每一點都用單應矩陣換算（已考慮透視）。 */
+function scaleText(q, ref) {
+  const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const horiz = (d(q[0], q[1]) + d(q[3], q[2])) / 2, vert = (d(q[0], q[3]) + d(q[1], q[2])) / 2;
+  return `約 ${(Math.max(horiz, vert) / REFERENCES[ref][0]).toFixed(1)} 像素 / 公分`;
+}
+const sameQuad = (a, b) => a && b && a.every((p, i) => Math.hypot(p[0] - b[i][0], p[1] - b[i][1]) < 0.5);
 const MAX_SIDE = 1600;        // 測量照片最長邊（與上傳照片相同）
 const LIVE_W = 640;           // 預覽時即時辨識的取樣寬度
 const LIVE_MS = 600;          // 即時辨識間隔
@@ -69,6 +81,7 @@ export async function render(view, { id }) {
   // ---------- 狀態 ----------
   const S = {
     reference: null,
+    guidePortrait: { a4: GUIDE_SPEC.a4.portrait, card: GUIDE_SPEC.card.portrait },  // 定位框直放／橫放
     photos: { front: null, side: null },          // { blob, bitmap, url, width, height, imageData, corners, cornerSource, detect }
     sides: { length: null, width: null, height: null },  // { points: [[x,y],[x,y]], result }
   };
@@ -161,8 +174,6 @@ export async function render(view, { id }) {
             ${REFS.map((r) => `<button type="button" class="method-card ${ref === r.key ? "on" : ""}" role="radio" aria-checked="${ref === r.key}" data-ref="${r.key}">
               <strong>${esc(REFERENCE_LABEL[r.key])}</strong><span class="small muted">${esc(r.desc)}</span></button>`).join("")}
           </div>
-          <p class="tiny muted" style="margin:6px 0 0">沒有校正標記？<a href="#/marker?size=10" target="_blank" rel="noopener">列印 10 cm 標記</a>・
-            <a href="#/marker?size=18" target="_blank" rel="noopener">列印 18 cm 標記</a>（列印時選「實際大小」）</p>
         </div>
         <div>
           <div class="label">2. 拍照並量測${ref ? "" : '<span class="tiny muted">・請先選擇參考物</span>'}</div>
@@ -204,10 +215,13 @@ export async function render(view, { id }) {
     el.innerHTML = `
       <video playsinline muted autoplay></video>
       <canvas class="mc-live"></canvas>
+      <div class="mc-guide hidden" id="mc-guide" aria-hidden="true"><span class="mc-guide-label">${esc(GUIDE_SPEC[S.reference].label)} 定位框</span></div>
       <div class="cam-hud">
-        <div class="row between"><strong>${plan.label}・量${plan.sides.map((s) => SIDE_ZH[s]).join("、")}</strong><span class="tiny">${esc(REFERENCE_LABEL[S.reference])}</span></div>
+        <div class="row between"><strong>${plan.label}・量${plan.sides.map((s) => SIDE_ZH[s]).join("、")}</strong>
+          <button type="button" class="mc-rotate" id="mc-rotate">↻ 直放／橫放</button></div>
         <div class="small">${esc(plan.hint)}</div>
-        <div class="cam-checks"><span data-c="ref">參考物</span><span data-c="light">光線</span><span data-c="sharp">清晰</span><span data-c="steady">穩定</span></div>
+        <ul class="mc-tips" id="mc-tips">${guideTips(S.reference).map((t) => `<li>${esc(t)}</li>`).join("")}</ul>
+        <div class="cam-checks"><span data-c="ref">參考物</span>${auto ? '<span data-c="align">對齊</span>' : ""}<span data-c="light">光線</span><span data-c="sharp">清晰</span><span data-c="steady">穩定</span></div>
         <div class="tiny" id="mc-msg" style="margin-top:4px">開啟相機中…</div>
       </div>
       <div class="cam-bottom">
@@ -218,15 +232,22 @@ export async function render(view, { id }) {
     document.body.appendChild(el);
     document.body.style.overflow = "hidden";
     const q = (s) => el.querySelector(s);
-    const video = q("video"), live = q(".mc-live");
+    const video = q("video"), live = q(".mc-live"), guideEl = q("#mc-guide"), bar = q(".cam-bottom");
+    let guideNorm = null;   // 定位框在照片中的比例座標（0–1）
+    let align = null;       // 即時辨識到的參考物與定位框的對齊程度
+    let relayout = null;    // 畫面大小或方向改變時重新配置（相機開啟後才設定）
     const sample = document.createElement("canvas");
     const sctx = sample.getContext("2d", { willReadFrequently: true });
     let stream = null, timer = null, busy = false, prevGray = null, lastQuad = null, refState = auto ? "searching" : "manual";
-    const setChip = (k, on) => q(`[data-c="${k}"]`).classList.toggle("on", !!on);
+    const setChip = (k, on) => q(`[data-c="${k}"]`)?.classList.toggle("on", !!on);
     const msg = (t) => { q("#mc-msg").textContent = t; };
 
     const close = () => {
       clearInterval(timer);
+      if (relayout) {
+        window.removeEventListener("resize", relayout);
+        window.removeEventListener("orientationchange", relayout);
+      }
       stream?.getTracks().forEach((t) => t.stop());
       el.remove();
       document.body.style.overflow = "";
@@ -234,7 +255,9 @@ export async function render(view, { id }) {
     };
     stopCamera = close;
 
-    const accept = async (photo) => {
+    const accept = async (photo, withGuide) => {
+      // 記下拍攝當下定位框在照片中的位置（只用來顯示與比對，不用來計算尺寸）；相簿照片沒有定位框
+      photo.guide = withGuide && guideNorm ? { norm: { ...guideNorm }, portrait: S.guidePortrait[S.reference] } : null;
       close();
       resetPhoto(key);
       S.photos[key] = photo;
@@ -242,6 +265,10 @@ export async function render(view, { id }) {
     };
 
     q("#mc-cancel").addEventListener("click", () => { close(); overview(); });
+    q("#mc-rotate").addEventListener("click", () => {
+      S.guidePortrait[S.reference] = !S.guidePortrait[S.reference];
+      relayout?.();
+    });
     q("#mc-file").addEventListener("change", async (e) => {
       const f = e.target.files?.[0];
       if (!f) return;
@@ -249,7 +276,7 @@ export async function render(view, { id }) {
         const bmp = await createImageBitmap(f);  // 依 EXIF 方向轉正
         const photo = await makePhoto(bmp, bmp.width, bmp.height);
         bmp.close?.();
-        accept(photo);
+        accept(photo, false);
       } catch { msg("無法讀取這張照片，請換一張或改用相機拍攝"); }
     });
 
@@ -276,6 +303,14 @@ export async function render(view, { id }) {
       const r = { x: (W - vw * s) / 2, y: (H - vh * s) / 2, w: vw * s, h: vh * s };
       Object.assign(live.style, { left: r.x + "px", top: r.y + "px", width: r.w + "px", height: r.h + "px" });
       if (live.width !== Math.round(r.w)) { live.width = Math.round(r.w); live.height = Math.round(r.h); }
+      // 定位框放在「影片實際顯示範圍」的左下角，並避開下方按鈕列；再換算成照片比例座標
+      const bottom = Math.min(r.y + r.h, bar.offsetTop - 8);
+      const area = { x: r.x, y: r.y, w: r.w, h: Math.max(60, bottom - r.y) };
+      const g = placeGuide(S.reference, S.guidePortrait[S.reference], area);
+      Object.assign(guideEl.style, { left: g.x + "px", top: g.y + "px", width: g.w + "px", height: g.h + "px" });
+      guideEl.classList.remove("hidden");
+      guideEl.classList.toggle("ok", align?.level === "good" && !align.rotated);
+      guideNorm = toNorm(g, r);
       return r;
     };
     const drawLive = () => {
@@ -317,24 +352,34 @@ export async function render(view, { id }) {
           refState = d.found ? "found" : "searching";
           setChip("ref", d.found);
           refMsg = d.found ? "已偵測到參考物" : d.reason;
+          align = d.found && guideNorm ? alignment(d.corners, normToQuad(guideNorm, sample.width, sample.height)) : null;
+          setChip("align", align?.level === "good" && !align.rotated);
         }
         drawLive();
         const issue = a.hints[0];
         // 畫質與參考物辨識都說「太暗」時只顯示一次
         const ref = issue?.startsWith("太暗") && refMsg.includes("太暗") ? "" : refMsg;
-        msg(refState === "found" && !issue ? "參考物與畫面都合格，可以拍攝" : [issue, ref].filter(Boolean).join("；"));
+        const aligned = !align || (align.level === "good" && !align.rotated);
+        msg(refState === "found" && !issue && aligned ? "參考物與畫面都合格，已對齊定位框，可以拍攝"
+          : refState === "found" && !issue ? `${alignmentText(align, S.reference)}（也可以直接拍攝）`
+          : [issue, ref].filter(Boolean).join("；"));
       } finally { busy = false; }
     };
     timer = setInterval(tick, LIVE_MS);
-    window.addEventListener("resize", drawLive, { once: true });
+    video.addEventListener("loadedmetadata", drawLive);
+    relayout = drawLive;
+    window.addEventListener("resize", relayout);
+    window.addEventListener("orientationchange", relayout);
+    drawLive();
 
     q("#mc-shot").addEventListener("click", async () => {
       if (!video.videoWidth) return;
       q("#mc-shot").disabled = true;
       el.classList.add("flash");
       try {
+        drawLive();  // 以拍攝當下的畫面配置記下定位框位置
         const photo = await makePhoto(video, video.videoWidth, video.videoHeight);
-        accept(photo);
+        accept(photo, true);
       } catch (e) {
         el.classList.remove("flash");
         q("#mc-shot").disabled = false;
@@ -354,7 +399,7 @@ export async function render(view, { id }) {
       <div class="notice small" id="c-status">${auto && fresh ? "辨識參考物中…" : ""}</div>
       <div class="pe-host" id="c-editor"></div>
       <p class="small" id="c-check" style="margin:6px 0 0"></p>
-      <p class="tiny muted" style="margin:4px 0 0">拖曳四個圓點，讓它們分別對準參考物的四個角（${S.reference.startsWith("marker") ? "黑色外框的外角" : "紙張或卡片的邊角"}）。拖曳時會出現放大鏡。</p>
+      <p class="tiny muted" style="margin:4px 0 0">拖曳四個圓點，讓它們分別對準參考物的四個角（紙張或卡片的邊角）。拖曳時會出現放大鏡。</p>
       <div class="row" style="gap:10px;margin-top:16px">
         <button class="btn ghost" id="c-retake">${icon("camera")} 重拍</button>
         <button class="btn" id="c-ok" style="flex:1">確認參考物位置</button>
@@ -364,6 +409,10 @@ export async function render(view, { id }) {
     editor?.destroy();
     editor = new PhotoEditor($("#c-editor"), ph);
     editor.quadEditable = true;
+    // 拍攝時的定位框（虛線）：只用來顯示與比對對齊程度，不用來計算
+    const guideQuad = ph.guide ? normToQuad(ph.guide.norm, ph.width, ph.height) : null;
+    editor.guide = guideQuad;
+    if (guideQuad) $("#c-editor").dataset.guide = JSON.stringify(guideQuad.map((p) => p.map((v) => Math.round(v * 10) / 10)));
 
     const validate = () => {
       try { checkCorners(editor.quad, ph.width, ph.height); editor.quadOk = true; $("#c-check").textContent = ""; return true; }
@@ -386,26 +435,54 @@ export async function render(view, { id }) {
         } else d = { found: false, reason: cvError || "辨識元件無法載入" };
       } else d = detectReference(null, null, S.reference);
       ph.detect = d;
-      if (d.found) { ph.corners = d.corners; ph.cornerSource = "auto"; }
+      if (d.found) { ph.corners = d.corners; ph.cornerSource = "auto"; ph.initialCorners = null; }
       else {
-        // 預設放在畫面中央，讓使用者拖到參考物的四個角
+        // 起始位置：有定位框就放在定位框（使用者照著框擺，通常最接近），否則放在畫面中央；之後由使用者拖到實際的角
         const w = ph.width, h = ph.height, s = Math.min(w, h) * 0.18;
-        ph.corners = [[w / 2 - s, h / 2 - s], [w / 2 + s, h / 2 - s], [w / 2 + s, h / 2 + s], [w / 2 - s, h / 2 + s]];
+        ph.corners = guideQuad ? guideQuad.map((p) => [...p])
+          : [[w / 2 - s, h / 2 - s], [w / 2 + s, h / 2 - s], [w / 2 + s, h / 2 + s], [w / 2 - s, h / 2 + s]];
         ph.cornerSource = "manual";
+        ph.initialCorners = ph.corners.map((p) => [...p]);
       }
     }
     const d = ph.detect || {};
-    if (d.found && ph.cornerSource === "auto") status("", `<strong>已自動找到參考物（綠框）。</strong>請確認四個角都貼齊參考物的角；沒貼齊就拖曳調整。`);
-    else if (d.found) status("", "已手動調整參考物的四個角。");
-    else status(d.manual ? "" : "warn", `<strong>${esc(d.manual ? "請手動對準卡片" : "沒有自動找到參考物")}</strong>：${esc(d.reason || "")}`);
+    const what = S.reference === "card" ? "卡片" : "紙張";
+    const showStatus = () => {
+      const q = editor.quad;
+      const al = guideQuad ? alignment(q, guideQuad) : null;
+      const alignLine = !al ? '<div class="tiny" id="c-align">這張照片不是用定位框拍的，請確認四個角的位置。</div>'
+        : `<div class="tiny" id="c-align">與定位框：${esc(alignmentText(al, S.reference))}${al.level === "good" && !al.rotated ? ""
+          : `。計算以照片中${what}實際的邊界為準，不受定位框影響；若要更準確，可以重拍讓${what}貼齊框線。`}</div>`;
+      const scale = `<div class="tiny" id="c-scale">換算比例（參考物所在位置）：${scaleText(q, S.reference)}；量測時每一點都會依透視校正換算。</div>`;
+      if (d.found && ph.cornerSource === "auto") {
+        status("", `<strong>辨識成功：已自動找到參考物（${esc(REFERENCE_LABEL[S.reference])}）的四個角（綠框）。</strong>請確認四個角都貼齊；沒貼齊就拖曳調整。${alignLine}${scale}`);
+      } else if (d.found) {
+        status("", `已手動調整參考物的四個角。${alignLine}${scale}`);
+      } else if (d.manual) {
+        status("", `<strong>請手動對準卡片</strong>：${esc(d.reason || "")}`
+          + `<div class="tiny" id="c-start">${guideQuad ? "圓點的起始位置是拍攝時的定位框，只是方便調整，不代表卡片的實際位置。" : ""}</div>${scale}`);
+      } else {
+        status("warn", `<strong>辨識失敗：沒有自動找到參考物</strong>：${esc(d.reason || "")}`
+          + `<div class="tiny" id="c-start">建議按「重拍」，讓${what}四個角都在畫面內並對齊左下角定位框；也可以手動拖曳四個圓點對準${what}的角。</div>`);
+        $("#c-retake").classList.remove("ghost");
+      }
+    };
     editor.quad = ph.corners.map((p) => [...p]);
+    showStatus();
     validate();
     editor.draw();
     editor.onMove = () => { validate(); };
-    editor.onChange = () => { ph.cornerSource = "manual"; validate(); editor.draw(); };
+    editor.onChange = () => { ph.cornerSource = "manual"; validate(); showStatus(); editor.draw(); };
 
-    $("#c-ok").addEventListener("click", () => {
+    $("#c-ok").addEventListener("click", async () => {
       if (!validate()) { editor.draw(); return toast($("#c-check").textContent, true); }
+      // 四個角還在起始位置（定位框或畫面中央）：不能直接把起始位置當成參考物，先請使用者確認
+      if (ph.cornerSource === "manual" && sameQuad(editor.quad, ph.initialCorners)) {
+        const ok = await confirmDialog("四個角還沒有移動",
+          `圓點目前在起始位置${guideQuad ? "（拍攝時的定位框）" : ""}，不一定是${what}實際的角。請確認四個圓點都已經對準${what}的四個角，否則量出來的尺寸會不準。`,
+          "已對準，繼續");
+        if (!ok) return;
+      }
       ph.corners = editor.quad.map((p) => [...p]);
       plan.sides.forEach(evalSide);  // 參考物位置改變：已量的邊重新計算
       points(key, 0);

@@ -14,12 +14,11 @@ import math
 
 # 參考物：(長邊 cm, 短邊 cm, 量測長度最多可以是參考物長邊的幾倍)
 REFERENCES: dict[str, tuple[float, float, float]] = {
-    "marker10": (10.0, 10.0, 15.0),    # 列印校正標記（小）
-    "marker18": (18.0, 18.0, 15.0),    # 列印校正標記（大）
     "a4": (29.7, 21.0, 15.0),          # A4 白紙
     "card": (8.56, 5.398, 8.0),        # 國際標準卡片（ISO/IEC 7810 ID-1：學生證、悠遊卡）
 }
-REFERENCE_LABEL = {"marker10": "校正標記 10 cm", "marker18": "校正標記 18 cm", "a4": "A4 紙", "card": "標準尺寸卡片"}
+# 列印校正標記（marker10 / marker18）已停用（2026-12-05）
+REFERENCE_LABEL = {"a4": "A4 紙", "card": "標準尺寸卡片"}
 
 MIN_REF_SIDE_PX = 60          # 參考物在照片中最短的邊至少要有幾像素，太小角點定位誤差會被放大
 # 參考物角點的定位不確定度（像素）。auto：OpenCV 辨識後以邊緣直線擬合精修（合成照片測試平均 0.9、最大 1.6 px）；

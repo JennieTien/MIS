@@ -1,5 +1,4 @@
 // 參考物辨識（OpenCV.js）：在照片中找出參考物的四個角（左上、右上、右下、左下，像素座標）。
-// - 校正標記（marker10 / marker18）：黑色外框 → 白色 → 黑色中心方塊，三層巢狀四邊形且面積比例相符才算，誤判率低。
 // - A4 白紙：還原透視後長寬比接近 1 : 1.414、白色（低彩度、比周圍亮、內部均勻）的四邊形；淺色背景上找不到時會回報找不到。
 // - 標準卡片：不自動辨識。卡片沒有可靠的視覺特徵（卡面花色各異、圓角），合成照片測試中角點誤差 5–8 px，
 //   且沒有卡片的照片 6/6 誤判（箱子、背景紋理同比例即被當成卡片）。改由使用者手動對準四個角（畫面提供放大鏡）。
@@ -9,11 +8,6 @@
 // 只做影像幾何辨識，不猜尺寸；找不到就回報找不到，由使用者手動對準四個角。
 
 import { orderCorners, homography, applyH } from "./photo_measure_math.js";
-
-// 校正標記的設計（相對於外框邊長）：外框 1、白色區域 0.7、黑色中心 0.3 → 面積比 0.49、0.09
-export const MARKER_DESIGN = { border: 0.15, center: 0.3 };
-const INNER_AREA = (1 - 2 * MARKER_DESIGN.border) ** 2;   // 0.49
-const CENTER_AREA = MARKER_DESIGN.center ** 2;              // 0.09
 
 let loading = null;
 /** OpenCV.js 的 cv 是 Emscripten Module，本身帶有 then()；直接拿去 resolve / await 會被當成 Promise 反覆展開而卡住。
@@ -191,42 +185,6 @@ function readImage(cv, image) {
   return { rgba, gray };
 }
 
-// ---------- 校正標記 ----------
-function findMarker(cv, gray, edges) {
-  const minSide = 30;
-  const bin = new cv.Mat(), contours = new cv.MatVector(), hier = new cv.Mat();
-  const block = Math.max(31, (Math.round(Math.min(gray.cols, gray.rows) / 12) | 1));
-  try {
-    cv.adaptiveThreshold(gray, bin, 255, cv.ADAPTIVE_THRESH_MEAN_C, cv.THRESH_BINARY_INV, block, 10);
-    cv.findContours(bin, contours, hier, cv.RETR_TREE, cv.CHAIN_APPROX_NONE);
-    const H = hier.data32S;  // 每個輪廓 [next, prev, firstChild, parent]
-    let best = null;
-    for (let i = 0; i < contours.size(); i++) {
-      const c = contours.get(i);
-      const area = cv.contourArea(c);
-      if (area < minSide * minSide) continue;
-      const quad = approxQuad(cv, c, 0.03);
-      if (!quad) continue;
-      // 第二層（白色）與第三層（黑色中心）
-      let ok = false;
-      for (let ch = H[i * 4 + 2]; ch >= 0 && !ok; ch = H[ch * 4]) {
-        const r1 = cv.contourArea(contours.get(ch)) / area;
-        if (r1 < INNER_AREA * 0.6 || r1 > INNER_AREA * 1.35) continue;
-        if (!approxQuad(cv, contours.get(ch), 0.04)) continue;
-        for (let g = H[ch * 4 + 2]; g >= 0; g = H[g * 4]) {
-          const r2 = cv.contourArea(contours.get(g)) / area;
-          if (r2 > CENTER_AREA * 0.45 && r2 < CENTER_AREA * 1.8 && approxQuad(cv, contours.get(g), 0.06)) { ok = true; break; }
-        }
-      }
-      if (!ok) continue;
-      if (!best || area > best.area) best = { area, quad, contour: matToPoints(c) };
-    }
-    if (!best) return null;
-    const q = orderCorners(best.quad);
-    return { corners: refineCorners(q, edgePointsNear(edges, q)), score: 1 };
-  } finally { bin.delete(); contours.delete(); hier.delete(); }
-}
-
 // ---------- A4 紙：找還原後長寬比相符、顏色像白紙的四邊形 ----------
 function findRect(cv, gray, rgba, edges, { aspectTarget, aspectTol, minAreaFrac, maxAreaFrac, eps, whitePaper }) {
   const imgArea = gray.cols * gray.rows;
@@ -277,7 +235,7 @@ const RULES = {
 };
 
 /** 這些參考物會嘗試自動辨識；其餘（卡片）一律手動對準四個角。 */
-export const AUTO_DETECT = new Set(["marker10", "marker18", "a4"]);
+export const AUTO_DETECT = new Set(["a4"]);
 
 /** 在影像（ImageData 或 canvas）中找參考物。
  *  回傳 { found: true, corners, brightness } 或 { found: false, reason, brightness, manual? }。
@@ -295,14 +253,11 @@ export function detectReference(cv, image, reference) {
     cv.GaussianBlur(gray, blur, new cv.Size(5, 5), 0);
     cv.Canny(blur, edges, 40, 120);
     let r = null;
-    if (reference === "marker10" || reference === "marker18") r = findMarker(cv, gray, edges);
-    else if (RULES[reference]) r = findRect(cv, gray, rgba, edges, RULES[reference]);
+    if (RULES[reference]) r = findRect(cv, gray, rgba, edges, RULES[reference]);
     else return { found: false, brightness, reason: "不支援的參考物" };
     if (!r) {
       if (brightness < 50) return { found: false, brightness, reason: `找不到參考物，${TOO_DARK}。也可以手動對準四個角。` };
-      const tip = { marker10: "請確認整張校正標記都在畫面內、沒有反光或被遮住",
-        marker18: "請確認整張校正標記都在畫面內、沒有反光或被遮住",
-        a4: "請把 A4 紙放在顏色較深的背景上，四個角都要入鏡" }[reference];
+      const tip = { a4: "請把 A4 紙放在顏色較深的背景上，四個角都要入鏡" }[reference];
       return { found: false, brightness, reason: `找不到參考物：${tip}。也可以手動對準四個角。` };
     }
     return { found: true, brightness, corners: r.corners.map(([x, y]) => [Math.round(x * 100) / 100, Math.round(y * 100) / 100]) };

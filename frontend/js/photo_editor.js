@@ -17,6 +17,7 @@ export class PhotoEditor {
     this.quad = null;            // [[x,y] ×4]：參考物四角（左上、右上、右下、左下）
     this.quadEditable = false;
     this.quadOk = true;          // false 時畫成橘色（例如太小、太斜）
+    this.guide = null;           // [[x,y] ×4]：拍攝時的定位框（虛線，只供比對，不可拖曳）
     this.points = [];            // 商品兩端
     this.pointsEditable = false;
     this.label = "";             // 顯示在量測線中間的文字
@@ -166,6 +167,18 @@ export class PhotoEditor {
     const w = this.photo.width * this.scale, h = this.photo.height * this.scale;
     ctx.clearRect(0, 0, w, h);
     ctx.drawImage(this.photo.bitmap, 0, 0, w, h);
+    if (this.guide) {
+      const path = () => {
+        ctx.beginPath();
+        this.guide.forEach((p, i) => { const [x, y] = this.toView(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+        ctx.closePath();
+      };
+      ctx.save();
+      ctx.setLineDash([7, 5]);
+      path(); ctx.lineWidth = 4; ctx.strokeStyle = "rgba(0,0,0,.45)"; ctx.stroke();      // 深色外框：淺色照片上也看得到
+      path(); ctx.lineWidth = 2; ctx.strokeStyle = "rgba(255,255,255,.95)"; ctx.stroke();
+      ctx.restore();
+    }
     if (this.quad) {
       const col = this.quadOk ? "#5BE37A" : "#F5A623";
       ctx.beginPath();

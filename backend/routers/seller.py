@@ -379,7 +379,7 @@ class PhotoSide(BaseModel):
 
 
 class PhotoMeasurement(BaseModel):
-    reference: Literal["marker10", "marker18", "a4", "card"]
+    reference: Literal["a4", "card"]
     photos: list[PhotoInfo] = Field(min_length=1, max_length=3)
     sides: dict[Literal["length", "width", "height"], PhotoSide]
     device: str = Field(default="", max_length=200)
