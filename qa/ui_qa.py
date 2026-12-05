@@ -367,6 +367,9 @@ with sync_playwright() as p:
         page.click("#next")
         settle(page, 400)
         check(f"[{vp}] 未填資料按下一步會被擋下", "仍在 Step 1", "STEP 1" in page.inner_text("#view").upper(), "STEP 1 / 4" in page.inner_text("#view").upper())
+        cap = (page.get_attribute("#ph", "capture"), page.get_attribute("#ph-cam", "capture"))
+        check(f"[{vp}] 商品照片可以從相簿／檔案選擇，也可以直接拍照", "#ph 沒有 capture 且可多選、#ph-cam 為 environment",
+              str(cap), cap == (None, "environment") and page.get_attribute("#ph", "multiple") is not None)
         page.set_input_files("#ph", str(photo_path))
         settle(page, 1200)
         title = f"UI 介面刊登 {vp} {STAMP}"

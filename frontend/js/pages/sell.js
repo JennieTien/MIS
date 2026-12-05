@@ -72,10 +72,15 @@ export async function render(view, { id, query }) {
         ${cam.supported ? `<button type="button" class="btn block" id="smartcam" style="margin-bottom:8px" ${photos.length >= 8 ? "disabled" : ""}>${icon("camera").replace("<svg", '<svg style="width:18px;height:18px;vertical-align:-3px"')} 智慧相機拍攝</button>
           <p class="tiny muted" style="margin:0 0 8px">依序引導拍正面、側面、${isElectric() ? "銘牌" : "背面"}與瑕疵處，並即時檢查光線、清晰度與穩定度（畫質檢查，不判斷新舊）。</p>`
           : `<p class="tiny muted" style="margin:0 0 8px">無法使用智慧相機：${esc(cam.reason)}請改用下方上傳。</p>`}
+        ${photos.length >= 8 ? `<p class="tiny muted" style="margin:0 0 8px">已達 8 張上限，要換照片請先刪除下方的照片。</p>` : `
         <label class="upload-zone" for="ph">
-          <div>${icon("camera")}<div class="small">正面、側面、瑕疵處各拍一張最清楚</div><span class="pill">Upload product pic...</span></div>
+          <div>${icon("image")}<div class="small">從相簿或檔案選擇照片（可一次選多張）</div><span class="pill">選擇照片</span></div>
         </label>
-        <input id="ph" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" multiple hidden>
+        <label class="btn ghost block only-touch" for="ph-cam" style="margin-top:8px">${icon("camera").replace("<svg", '<svg style="width:18px;height:18px;vertical-align:-3px"')} 直接拍照</label>
+        <p class="tiny muted" style="margin:6px 0 0">正面、側面、瑕疵處各一張最清楚。支援 JPG、PNG、WebP；還可以再加 ${8 - photos.length} 張。</p>`}
+        <!-- 不加 capture：手機會讓使用者選相簿、檔案或相機；ph-cam 才直接開相機 -->
+        <input id="ph" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden>
+        <input id="ph-cam" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" hidden>
         <div class="thumbs">${photos.map((p) => `<div class="t"><img src="${esc(p.url)}" alt=""><button data-del="${p.id}" aria-label="刪除">×</button></div>`).join("")}</div>
       </div>
 
@@ -122,12 +127,24 @@ export async function render(view, { id, query }) {
         catch (e) { toast(`${f.name}：${e.message}`, true); }
       }
     };
-    $("#ph").addEventListener("change", async (e) => {
-      toast("上傳中…");
+    // 相簿／檔案（可多選）與直接拍照共用：超過剩餘張數只上傳前幾張並說明
+    const onPhotos = async (e) => {
+      const input = e.target;
+      let files = [...input.files];
+      input.value = "";  // 清空，才能再次選同一張
+      if (!files.length) return;
+      const left = 8 - (item.photos || []).filter((p) => p.kind === "photo").length;
+      if (left <= 0) { toast("已達 8 張上限，請先刪除照片", true); return; }
+      if (files.length > left) {
+        toast(`最多 8 張，這次只上傳前 ${left} 張`, true);
+        files = files.slice(0, left);
+      } else toast(files.length > 1 ? `上傳 ${files.length} 張照片中…` : "上傳中…");
       await persistText();
-      await upload([...e.target.files], "photo");
+      await upload(files, "photo");
       draw();
-    });
+    };
+    $("#ph").addEventListener("change", onPhotos);
+    $("#ph-cam").addEventListener("change", onPhotos);
     $("#smartcam")?.addEventListener("click", (e) => run(e.currentTarget, async () => {
       await persistText();
       const left = 8 - (item.photos || []).filter((p) => p.kind === "photo").length;
