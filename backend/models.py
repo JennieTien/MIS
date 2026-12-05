@@ -129,7 +129,12 @@ class Item(Base):
     length_cm: Mapped[Optional[float]] = mapped_column(Float)
     width_cm: Mapped[Optional[float]] = mapped_column(Float)
     height_cm: Mapped[Optional[float]] = mapped_column(Float)
-    dims_source: Mapped[Optional[str]] = mapped_column(String(10))  # ar / ar_edited / manual / staff
+    # 目前尺寸數值的來源：manual（手動輸入）/ mobile_ar（手機 AR）/ mobile_photo（參考物拍照）/ staff（品管時工作人員實測）
+    dims_source: Mapped[Optional[str]] = mapped_column(String(20))
+    # 賣家選擇的測量方式（二選一）與狀態。只有「completed」的尺寸是正式商品尺寸。
+    measurement_method: Mapped[Optional[str]] = mapped_column(String(20))   # manual / mobile_ar / mobile_photo
+    measurement_status: Mapped[str] = mapped_column(String(15), default="not_measured", server_default="not_measured")
+    measured_at: Mapped[Optional[datetime]] = mapped_column(DateTime)       # 手機 AR 測量完成並確認的時間（手動輸入為 NULL）
 
     seller_condition: Mapped[Optional[int]] = mapped_column(Integer)   # 賣家自評 1-5
     usage_period: Mapped[Optional[str]] = mapped_column(String(20))    # lt1 / 1to2 / gt2
@@ -165,6 +170,15 @@ class Item(Base):
         CheckConstraint("(length_cm IS NULL OR length_cm > 0) AND (width_cm IS NULL OR width_cm > 0) "
                         "AND (height_cm IS NULL OR height_cm > 0)", name="ck_item_dims_positive"),
         CheckConstraint("seller_condition IS NULL OR seller_condition BETWEEN 1 AND 5", name="ck_item_seller_condition"),
+        # 尺寸測量：方式只能二選一；長寬高必須同時存在或同時為空，且只有三邊齊全才算完成
+        CheckConstraint("measurement_method IS NULL OR measurement_method IN ('manual','mobile_ar','mobile_photo')",
+                        name="ck_item_measurement_method"),
+        CheckConstraint("measurement_status IN ('not_measured','completed','failed')", name="ck_item_measurement_status"),
+        CheckConstraint("(measurement_status = 'completed') = "
+                        "(length_cm IS NOT NULL AND width_cm IS NOT NULL AND height_cm IS NOT NULL)",
+                        name="ck_item_measurement_dims"),
+        CheckConstraint("measurement_method IS NULL OR measurement_method <> 'manual' OR measured_at IS NULL",
+                        name="ck_item_measurement_manual_time"),
         # 同一儲位只能放一件仍在倉庫中的商品
         Index("uq_item_slot_in_use", "storage_slot_id", unique=True,
               sqlite_where=text("storage_slot_id IS NOT NULL AND status IN ('stored','available','reserved')"),

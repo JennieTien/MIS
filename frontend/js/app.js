@@ -9,9 +9,11 @@ const ROUTES = [
   ["item/:id", { load: () => import("./pages/item.js") }],
   ["openday", { load: () => import("./pages/openday.js") }],
   ["donate", { load: () => import("./pages/donate.js") }],
+  ["marker", { load: () => import("./pages/marker.js") }],  // 列印拍照測量用的校正標記（不需登入）
   ["transactions", { load: () => import("./pages/transactions.js"), auth: true }],
   ["sell", { load: () => import("./pages/sell.js"), auth: true, roles: ["seller"] }],
   ["sell/:id", { load: () => import("./pages/sell.js"), auth: true, roles: ["seller"] }],
+  ["measure/:id", { load: () => import("./pages/measure.js"), auth: true, roles: ["seller"] }],  // 手機相機測量（參考物拍照）
   ["seller", { load: () => import("./pages/seller.js"), auth: true, roles: ["seller"] }],
   ["listing/:id", { load: () => import("./pages/listing.js"), auth: true, roles: ["seller"] }],
   ["storage/:id", { load: () => import("./pages/listing.js"), auth: true, roles: ["seller"] }],  // 舊連結
@@ -83,7 +85,7 @@ function renderNav(path) {
       REVIEW_NAV.map(([p, , en]) => `<a href="#/${p}" class="${cur === p ? "active" : ""}">${en}</a>`).join("");
     return;
   }
-  const alias = { item: "market", reserve: "buyer", pickup: "buyer", storage: "seller", listing: "seller", checkin: "staff", seller: "me", notifications: "me", login: "login",
+  const alias = { item: "market", reserve: "buyer", pickup: "buyer", storage: "seller", listing: "seller", measure: "sell", checkin: "staff", seller: "me", notifications: "me", login: "login",
     openday: "market", donate: "market", transactions: "me" };
   const active = alias[root] ?? root;
   const tb = tabs();

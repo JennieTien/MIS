@@ -144,19 +144,25 @@ def test_price_suggestion_rule_based(client, H):
 
 def test_ar_measurement_recorded_and_editable(client, H):
     iid = _create_listing(client, H["seller"], title="AR 測試")
+    # 已用手動輸入時不能直接寫入 AR 數值（兩種方式不混用），要先切換
+    assert client.post(f"/api/seller/items/{iid}/ar-measurement", headers=H["seller"],
+                       json={"length_cm": 31, "width_cm": 28, "height_cm": 45}).status_code == 409
+    r = client.put(f"/api/seller/items/{iid}/dimensions/method", headers=H["seller"], json={"method": "mobile_ar"})
+    assert r.json()["dims"]["length"] is None and r.json()["dims"]["status"] == "not_measured"
     r = client.post(f"/api/seller/items/{iid}/ar-measurement", headers=H["seller"],
                     json={"length_cm": 31.24, "width_cm": 28.0, "height_cm": 45.66, "device": "test-agent"})
     assert r.status_code == 200, r.text
-    assert r.json()["dims"] == {"length": 31.2, "width": 28.0, "height": 45.7, "source": "ar"}
+    d = r.json()["dims"]
+    assert (d["length"], d["width"], d["height"], d["source"], d["method"], d["status"]) == \
+        (31.2, 28.0, 45.7, "mobile_ar", "mobile_ar", "completed") and d["measured_at"]
     # 不合理的值會被拒絕（不寫入）
     assert client.post(f"/api/seller/items/{iid}/ar-measurement", headers=H["seller"],
                        json={"length_cm": 900, "width_cm": 1, "height_cm": 1}).status_code == 422
     assert client.post(f"/api/seller/items/{iid}/ar-measurement", headers=H["seller"],
                        json={"length_cm": 0, "width_cm": 1, "height_cm": 1}).status_code == 422
-    # AR 後手動修正
-    r = client.patch(f"/api/seller/items/{iid}", headers=H["seller"],
-                     json={"length_cm": 32, "width_cm": 28, "height_cm": 45.7, "dims_source": "ar_edited"})
-    assert r.json()["dims"]["source"] == "ar_edited"
+    # 選擇手機 AR 時不能再用手動修改 AR 數值
+    assert client.patch(f"/api/seller/items/{iid}", headers=H["seller"],
+                        json={"length_cm": 32, "width_cm": 28, "height_cm": 45.7}).status_code == 409
 
     # 送出後，工作人員可看到 AR 原始值作參考；一般買家看不到
     client.post(f"/api/seller/items/{iid}/ai/describe", headers=H["seller"])

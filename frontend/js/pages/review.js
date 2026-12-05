@@ -200,7 +200,7 @@ export async function renderDetail(view, { id, query }) {
             <tr><th>商品名稱</th><td>${esc(it.title)}</td></tr>
             <tr><th>分類</th><td>${esc(it.category?.name || "—")}${it.category?.is_electric ? "（電器）" : ""}</td></tr>
             <tr><th>價格</th><td>${it.listing_type === "donate" ? "免費捐贈" : price(it)}</td></tr>
-            <tr><th>尺寸</th><td>${dims(it.dims)}<div class="tiny muted">${esc(dimsSourceText(it.dims))}</div></td></tr>
+            <tr><th>尺寸</th><td>${dims(it.dims)}<div class="tiny muted">測量方式：${esc(dimsSourceText(it.dims) || "—")}</div></td></tr>
             <tr><th>使用時間</th><td>${esc(USAGE[it.usage_period] || "—")}</td></tr>
             <tr><th>外觀狀況</th><td>${it.seller_condition ? `${stars(it.seller_condition)} 賣家自評 ${it.seller_condition}/5` : "—"}</td></tr>
             <tr><th>功能測試狀態</th><td>${esc(FUNC_STATUS[it.function_status] || "—")}（賣家申報）</td></tr>

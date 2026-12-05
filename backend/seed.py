@@ -67,8 +67,11 @@ def _rebuild_sqlite_items() -> None:
         new_cols = [c.name for c in table.columns]
         ddl = str(CreateTable(table).compile(engine)).strip().replace("CREATE TABLE items ", "CREATE TABLE items__new ", 1)
         common = [c for c in new_cols if c in old_cols]
-        select_cols = ["CASE WHEN status = 'pending_inspection' THEN 'listed' ELSE status END" if c == "status" else c
-                       for c in common]
+        exprs = {"status": "CASE WHEN status = 'pending_inspection' THEN 'listed' ELSE status END"}
+        if "measurement_status" not in old_cols:  # 尺寸測量欄位：依舊資料推算（見 MEASUREMENT_EXPRS）
+            exprs.update(MEASUREMENT_EXPRS)
+            common += [c for c in MEASUREMENT_NEW_COLS if c in new_cols]
+        select_cols = [exprs.get(c, c) for c in common]
         cur.execute("PRAGMA foreign_keys=OFF")  # 必須在交易外設定
         cur.execute("BEGIN IMMEDIATE")
         cur.execute(ddl)
@@ -92,7 +95,64 @@ def _rebuild_sqlite_items() -> None:
 
 
 def _items_check_outdated(sql: str) -> bool:
-    return "pending_inspection" in sql or ("ck_item_status" in sql and "pending_review" not in sql)
+    return "pending_inspection" in sql or ("ck_item_status" in sql and
+                                           ("pending_review" not in sql or "ck_item_measurement" not in sql
+                                            or "mobile_photo" not in sql))
+
+
+# 尺寸測量欄位上線時，把舊資料轉成新規則（SQLite 重建與 ALTER TABLE 兩種升級共用）：
+# - 長寬高齊全才算 completed；只填一部分的草稿數值不是有效尺寸，清空後需重新填寫
+# - 舊來源 ar → mobile_ar；ar_edited（AR 後手動修改）與 manual → manual；staff（工作人員實測）沒有賣家方式
+# - 手機 AR 的完成時間取當時留存的 AR 原始紀錄時間
+_ALL_DIMS = "(length_cm IS NOT NULL AND width_cm IS NOT NULL AND height_cm IS NOT NULL)"
+MEASUREMENT_NEW_COLS = ("measurement_method", "measurement_status", "measured_at")
+MEASUREMENT_EXPRS = {
+    "length_cm": f"CASE WHEN {_ALL_DIMS} THEN length_cm END",
+    "width_cm": f"CASE WHEN {_ALL_DIMS} THEN width_cm END",
+    "height_cm": f"CASE WHEN {_ALL_DIMS} THEN height_cm END",
+    "dims_source": f"CASE WHEN NOT {_ALL_DIMS} THEN NULL WHEN dims_source = 'ar' THEN 'mobile_ar' "
+                   "WHEN dims_source = 'ar_edited' THEN 'manual' ELSE dims_source END",
+    "measurement_method": f"CASE WHEN NOT {_ALL_DIMS} THEN NULL WHEN dims_source = 'ar' THEN 'mobile_ar' "
+                          "WHEN dims_source IN ('manual','ar_edited') THEN 'manual' END",
+    "measurement_status": f"CASE WHEN {_ALL_DIMS} THEN 'completed' ELSE 'not_measured' END",
+    "measured_at": f"CASE WHEN {_ALL_DIMS} AND dims_source = 'ar' THEN (SELECT max(a.created_at) FROM ai_analyses a "
+                   "WHERE a.item_id = items.id AND a.kind = 'ar') END",
+}
+MEASUREMENT_CHECKS = ("ck_item_measurement_method", "ck_item_measurement_status", "ck_item_measurement_dims",
+                      "ck_item_measurement_manual_time")
+
+
+def _migrate_photo_measurement_pg(db: Session) -> None:
+    """參考物拍照測量上線（PostgreSQL）：方式欄位加長，CHECK 加入 mobile_photo。SQLite 由重建處理。"""
+    conn = db.connection()
+    cols = {c["name"]: c for c in inspect(conn).get_columns("items")}
+    for col in ("measurement_method", "dims_source"):
+        length = getattr(cols.get(col, {}).get("type"), "length", None)
+        if length is not None and length < 20:
+            db.execute(text(f"ALTER TABLE items ALTER COLUMN {col} TYPE VARCHAR(20)"))
+    ck = next((c for c in inspect(conn).get_check_constraints("items") if c["name"] == "ck_item_measurement_method"), None)
+    if ck and "mobile_photo" not in ck["sqltext"]:
+        db.execute(text("ALTER TABLE items DROP CONSTRAINT ck_item_measurement_method"))
+        new = next(c for c in Item.__table__.constraints if getattr(c, "name", None) == "ck_item_measurement_method")
+        db.execute(text(f"ALTER TABLE items ADD CONSTRAINT ck_item_measurement_method CHECK ({new.sqltext})"))
+
+
+def _migrate_measurement_columns(db: Session) -> None:
+    """沒有經過 SQLite 重建的資料庫（PostgreSQL、早期沒有 CHECK 的 SQLite）：新增欄位並轉換資料。"""
+    item_cols = {c["name"] for c in inspect(db.connection()).get_columns("items")}
+    if "measurement_status" in item_cols:
+        return
+    db.execute(text("ALTER TABLE items ADD COLUMN measurement_method VARCHAR(10)"))
+    db.execute(text("ALTER TABLE items ADD COLUMN measurement_status VARCHAR(15) NOT NULL DEFAULT 'not_measured'"))
+    db.execute(text("ALTER TABLE items ADD COLUMN measured_at TIMESTAMP"))
+    # 先算出依賴舊值的欄位，再改寫舊值本身
+    order = ("measurement_method", "measured_at", "measurement_status", "dims_source", "length_cm", "width_cm", "height_cm")
+    sets = ", ".join(f"{c} = {MEASUREMENT_EXPRS[c]}" for c in order)
+    db.execute(text(f"UPDATE items SET {sets}"))
+    if db.get_bind().dialect.name == "postgresql":
+        for ck in Item.__table__.constraints:
+            if getattr(ck, "name", None) in MEASUREMENT_CHECKS:
+                db.execute(text(f"ALTER TABLE items ADD CONSTRAINT {ck.name} CHECK ({ck.sqltext})"))
 
 
 def _migrate_item_status_pg(db: Session) -> None:
@@ -157,6 +217,10 @@ def migrate(db: Session) -> None:
     # QR Code 入庫報到：上架時間欄位、商品狀態 pending_inspection → listed
     if "listed_at" not in item_cols:
         db.execute(text("ALTER TABLE items ADD COLUMN listed_at TIMESTAMP"))
+    # 商品尺寸：手動輸入／手機相機測量（AR 或參考物拍照）二選一
+    _migrate_measurement_columns(db)
+    if db.get_bind().dialect.name == "postgresql":
+        _migrate_photo_measurement_pg(db)
     if db.get_bind().dialect.name == "postgresql":
         _migrate_item_status_pg(db)
     # 早期建立、沒有 CHECK 限制的資料表不會經過重建，這裡統一轉換狀態值
@@ -244,6 +308,7 @@ def seed_demo_data(db: Session) -> None:
         it = Item(seller_id=seller.id, title=title, category_id=cats[slug].id, listing_type=ltype, price=price,
                   status=S.AVAILABLE, listed_at=utcnow(), function_status="normal" if ftest == "passed" else
                   ("not_tested" if ftest == "not_tested" else "not_applicable"), length_cm=dims[0], width_cm=dims[1], height_cm=dims[2], dims_source="staff",
+                  measurement_method="manual", measurement_status="completed",
                   seller_condition=cond, grade=grade, function_test=ftest, description=desc,
                   description_source="template", description_confirmed=True, storage_slot_id=slot.id, stored_at=utcnow())
         db.add(it)
@@ -254,7 +319,7 @@ def seed_demo_data(db: Session) -> None:
     # 一件等待人工審核的示範申請（Reviewer Dashboard 的 Pending Reviews 會看到）
     pending = Item(seller_id=seller.id, title="LED 檯燈", category_id=cats["other"].id, listing_type="sell", price=150,
                    status=S.PENDING_REVIEW, function_status="normal", length_cm=15, width_cm=15, height_cm=40,
-                   dims_source="manual", seller_condition=4, usage_period="1to2", has_manual=False, accessories="full",
+                   dims_source="manual", measurement_method="manual", measurement_status="completed", seller_condition=4, usage_period="1to2", has_manual=False, accessories="full",
                    description="使用約 1–2 年，三段亮度皆正常，燈罩有輕微刮痕。", description_source="manual",
                    description_confirmed=True)
     db.add(pending)

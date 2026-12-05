@@ -104,21 +104,21 @@ export const gradeBadge = (g) => (g ? `<span class="badge info">${esc(GRADE_EN[g
 export const USAGE = { lt1: "一年內", "1to2": "1–2 年", gt2: "2 年以上" };
 export const ACCESSORIES = { full: "完整", partial: "部分", none: "無" };
 export const FUNC_STATUS = { normal: "正常", partial: "部分異常", not_tested: "尚未測試", not_applicable: "不適用" };
-export const DIMS_SOURCE = { ar: "AR 測量", ar_edited: "AR 測量後手動修正", manual: "賣家手動測量", staff: "工作人員實測" };
-
-// 尺寸可信度：依量測方式的固定規則（不是演算法算出的機率）。AR 量到小於 10 cm 的邊，相對誤差較大。
-export function dimsConfidence(d) {
-  if (!d?.source || !d.length) return null;
-  if (d.source === "staff") return { level: "高", note: "工作人員品管時以捲尺實測" };
-  if (d.source === "manual" || d.source === "ar_edited") return { level: "中", note: "賣家自行測量，品管時由工作人員複核" };
-  const small = [d.length, d.width, d.height].some((v) => v < 10);
-  return small ? { level: "低", note: "AR 估算，小於 10 cm 的邊誤差相對較大，品管時由工作人員複核" }
-    : { level: "中", note: "AR 估算，誤差約數公分，品管時由工作人員複核" };
-}
+// 尺寸：賣家選擇的測量方式（二選一），以及目前數值的來源（品管後改為工作人員實測）
+export const MEASURE_METHOD = { manual: "手動輸入", mobile_ar: "手機 AR 測量", mobile_photo: "手機相機測量（參考物）" };
+export const DIMS_SOURCE = { manual: "手動輸入", mobile_ar: "手機 AR 測量", mobile_photo: "手機相機測量（參考物）", staff: "工作人員實測" };
+/** 尺寸測量方式的說明文字。WebXR 不提供誤差資訊，因此不顯示任何「可信度」數字。 */
 export const dimsSourceText = (d) => {
-  const c = dimsConfidence(d);
-  return d?.source ? `${DIMS_SOURCE[d.source] || d.source}${c ? `・可信度${c.level}（${c.note}）` : ""}` : "";
+  if (!d?.length) return "";
+  if (d.source === "staff") return `工作人員實測${d.method ? `（賣家原本以${MEASURE_METHOD[d.method]}申報）` : ""}`;
+  return d.method ? `${MEASURE_METHOD[d.method]}${["mobile_ar", "mobile_photo"].includes(d.method) ? "・估算值，品管時由工作人員實測" : ""}` : "";
 };
+/** 長／寬／高分行顯示。 */
+export function dimsList(d) {
+  if (!d || !d.length || !d.width || !d.height) return `<p class="small muted">尺寸待確認</p>`;
+  const f = (x) => (Math.round(x * 10) / 10).toString();
+  return `<ul class="dims-list"><li>長：<b>${f(d.length)}</b> cm</li><li>寬：<b>${f(d.width)}</b> cm</li><li>高：<b>${f(d.height)}</b> cm</li></ul>`;
+}
 
 export const price = (it) => (it.listing_type === "donate" ? "FREE" : `NT$ ${Number(it.price).toLocaleString()}`);
 export function dims(d) {

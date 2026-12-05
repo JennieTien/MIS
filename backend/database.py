@@ -1,7 +1,7 @@
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
-from .config import DATABASE_URL, DATA_DIR, UPLOAD_DIR
+from .config import DATABASE_URL, DATA_DIR, MEASURE_DIR, UPLOAD_DIR
 
 
 class Base(DeclarativeBase):
@@ -11,6 +11,7 @@ class Base(DeclarativeBase):
 def make_engine(url: str = DATABASE_URL):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    MEASURE_DIR.mkdir(parents=True, exist_ok=True)
 
     if url.startswith("postgres://"):  # Render / Heroku 風格的網址
         url = "postgresql+psycopg://" + url[len("postgres://"):]

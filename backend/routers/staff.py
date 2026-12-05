@@ -111,6 +111,7 @@ def inspect(item_id: int, body: InspectionBody, user: User = Depends(staff_only)
     if body.result == "pass":
         item.length_cm, item.width_cm, item.height_cm = body.length_cm, body.width_cm, body.height_cm
         item.dims_source = "staff"
+        item.measurement_status = "completed"  # 工作人員實測的三邊一定齊全；賣家原本選的方式保留
         item.grade = body.grade
         item.function_test = body.function_test
         if item.status == S.RESERVED:  # 已被預訂：維持 Reserved，庫存狀態變成「已入庫・品管通過」，可以交付

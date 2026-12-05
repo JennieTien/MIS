@@ -6,6 +6,8 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("DX_DATA_DIR", BASE_DIR / "data"))
 UPLOAD_DIR = DATA_DIR / "uploads"
+# 拍照測量的照片（可能拍到房間），不放在公開的 uploads，只有賣家本人與工作人員能透過 API 讀取
+MEASURE_DIR = DATA_DIR / "measure_photos"
 FRONTEND_DIR = BASE_DIR / "frontend"
 
 # 資料庫：預設 SQLite；設定 DX_DATABASE_URL（或雲端平台提供的 DATABASE_URL）即可改用 PostgreSQL

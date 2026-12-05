@@ -380,11 +380,38 @@ with sync_playwright() as p:
         check(f"[{vp}] Step 1 完成進入尺寸測量", "Step 2 / 4", "STEP 2 / 4" in page.inner_text("#view").upper(), "STEP 2 / 4" in page.inner_text("#view").upper())
         page.click("#next")
         settle(page, 400)
-        check(f"[{vp}] 尺寸未填不能進下一步（必填）", "仍在 Step 2", "STEP 2 / 4" in page.inner_text("#view").upper(), "STEP 2 / 4" in page.inner_text("#view").upper())
-        for k, v in (("length", "35"), ("width", "30"), ("height", "95")):
+        check(f"[{vp}] 未選尺寸測量方式不能進下一步（必填）", "仍在 Step 2", "STEP 2 / 4" in page.inner_text("#view").upper(), "STEP 2 / 4" in page.inner_text("#view").upper())
+        check(f"[{vp}] 尺寸步驟顯示兩種測量方式，選擇前不顯示輸入欄位", "2 個選項、0 個輸入欄位",
+              f"{page.locator('.method-card').count()} 個選項、{page.locator('#d-length').count()} 個輸入欄位",
+              page.locator(".method-card").count() == 2 and page.locator("#d-length").count() == 0)
+        page.click("[data-m='manual']")
+        settle(page, 400)
+        check(f"[{vp}] 選擇手動輸入後顯示長寬高欄位與輸入範例", "3 個欄位、含「長 60 cm、寬 40 cm、高 30 cm」",
+              f"{page.locator('#manual-panel input').count()} 個欄位",
+              page.locator("#manual-panel input").count() == 3 and "長 60 cm、寬 40 cm、高 30 cm" in page.inner_text("#view"))
+        for k, v in (("length", "abc"), ("width", "0"), ("height", "-3")):
             page.fill(f"#d-{k}", v)
         page.click("#next")
+        settle(page, 400)
+        errs_txt = " / ".join(page.inner_text(f"#e-{k}") for k in ("length", "width", "height"))
+        check(f"[{vp}] 手動輸入文字、0、負數時顯示錯誤且不能進下一步", "三個欄位都有錯誤、仍在 Step 2", errs_txt,
+              "請輸入數字" in page.inner_text("#e-length") and "大於 0" in page.inner_text("#e-width")
+              and "大於 0" in page.inner_text("#e-height") and "STEP 2 / 4" in page.inner_text("#view").upper())
+        page.fill("#d-length", "35")
+        page.fill("#d-width", "30")
+        page.fill("#d-height", "")
+        page.click("#next")
+        settle(page, 400)
+        check(f"[{vp}] 缺少高度不能進下一步", "高度欄位顯示「請填寫」", page.inner_text("#e-height"),
+              "請填寫" in page.inner_text("#e-height") and "STEP 2 / 4" in page.inner_text("#view").upper())
+        inspect_page(page, errs, f"[{vp}] 手動輸入尺寸（錯誤提示）正常", f"{vp}_dims_manual_errors")
+        page.fill("#d-height", "95")
+        page.click("#next")
         settle(page)
+        d = j(api.get(f"/api/items/{sid}", headers=H(T["seller"])))["dims"]
+        check(f"[{vp}] 手動輸入完整長寬高後儲存，記錄測量方式", "35×30×95、manual、completed",
+              f"{d['length']}×{d['width']}×{d['height']}、{d['method']}、{d['status']}",
+              (d["length"], d["width"], d["height"], d["method"], d["status"]) == (35, 30, 95, "manual", "completed"))
         for q, v in (("usage_period", "1to2"), ("has_manual", "true"), ("accessories", "full")):
             page.click(f"[data-q='{q}'] [data-v='{v}']")
         page.fill("#price", "480")
@@ -599,6 +626,212 @@ with sync_playwright() as p:
     check("[mobile] 介面取消預訂：訂單 cancelled、商品回到 available", "cancelled / available", f"{st} / {ist}",
           st == "cancelled" and ist == "available")
     ctx.close()
+
+    # 3-8 商品尺寸：手機 AR 測量（模擬 WebXR 裝置；真實手機需實機測試）
+    FAKE_XR = (Path(__file__).resolve().parent / "fake_webxr.js").read_text(encoding="utf-8")
+
+    def bare_draft(title):
+        S = H(T["seller"])
+        iid = j(api.post("/api/seller/items", headers=S, json={"listing_type": "sell"}))["id"]
+        j(api.patch(f"/api/seller/items/{iid}", headers=S, json={
+            "title": f"{title} {STAMP}", "category_id": cats["fan"], "price": 300, "seller_condition": 4,
+            "usage_period": "1to2", "has_manual": True, "accessories": "full", "function_status": "normal"}))
+        j(api.post(f"/api/seller/items/{iid}/photos", headers=S, files={"file": ("p.jpg", PHOTO, "image/jpeg")}, data={"kind": "photo"}))
+        return iid
+
+    def xr_page(vp, mode):
+        ctx, page, errs = new_page(browser, vp, "seller")
+        ctx.add_init_script(f"window.__XR_MODE__ = {json.dumps(mode)};")
+        ctx.add_init_script(FAKE_XR)
+        return ctx, page, errs
+
+    def dims_of(iid):
+        return j(api.get(f"/api/items/{iid}", headers=H(T["seller"])))["dims"]
+
+    def to_measure(page, iid):
+        """上架表單 Step 2 選「使用手機測量」→ 按「開始測量」進入測量頁。"""
+        page.goto(f"{B}/#/sell/{iid}?step=1")
+        settle(page)
+        page.click("[data-m='camera']")
+        settle(page, 400)
+        page.click("#cam-start")
+        page.wait_for_selector("[data-ref]", timeout=10000)
+        settle(page, 300)
+
+    for vp in VIEWPORTS:
+        section(f"3. 實際操作流程：商品尺寸與手機測量（{'電腦版' if vp == 'desktop' else '手機版'}，模擬 WebXR 裝置）")
+        # 不支援 AR（沒有 WebXR、有 WebXR 但不支援 AR）：測量頁只提供參考物拍照，並說明原因
+        for mode, why in (("none", "沒有 WebXR"), ("no-ar", "裝置不支援 AR 工作階段")):
+            iid = bare_draft(f"AR 不支援 {mode} {vp}")
+            ctx, page, errs = xr_page(vp, mode)
+            page.goto(f"{B}/#/sell/{iid}?step=1")
+            settle(page)
+            page.click("[data-m='camera']")
+            settle(page, 400)
+            g = page.inner_text("#camera-panel")
+            check(f"[{vp}] 不支援 AR（{why}）：Step 2 說明參考物拍照、不提 AR", "有參考物說明、沒有 AR 說明、有「開始測量」",
+                  g.split("\n")[0][:40], "參考物" in g and "支援 AR" not in g and page.inner_text("#cam-start") == "開始測量")
+            page.click("#cam-start")
+            page.wait_for_selector("[data-ref]", timeout=10000)
+            settle(page, 300)
+            check(f"[{vp}] 不支援 AR（{why}）：測量頁說明原因、只提供參考物拍照", "#m-ar-na 有原因、沒有 AR 按鈕、4 種參考物",
+                  page.inner_text("#m-ar-na")[:50] if page.locator("#m-ar-na").count() else "無",
+                  page.locator("#m-ar-na").count() == 1 and page.locator("#m-ar-start").count() == 0 and page.locator("[data-ref]").count() == 4)
+            if mode == "none":
+                inspect_page(page, errs, f"[{vp}] 測量頁（不支援 AR）畫面正常", f"{vp}_measure_no_ar")
+            page.click("#m-manual")
+            settle(page)
+            page.click("[data-m='manual']")
+            settle(page, 400)
+            check(f"[{vp}] 不支援 AR（{why}）可以改用手動輸入", "顯示手動輸入欄位、方式 manual",
+                  f"{page.locator('#manual-panel input').count()} 欄位 / {dims_of(iid)['method']}",
+                  page.locator("#manual-panel input").count() == 3 and dims_of(iid)["method"] == "manual")
+            ctx.close()
+
+        # 拒絕相機權限（AR）
+        iid = bare_draft(f"AR 拒絕權限 {vp}")
+        ctx, page, errs = xr_page(vp, "deny")
+        to_measure(page, iid)
+        page.click("#m-ar-start")
+        settle(page, 500)
+        txt = page.inner_text("#m-ar") if page.locator("#m-ar").count() else ""
+        d = dims_of(iid)
+        check(f"[{vp}] 拒絕相機權限：顯示清楚的錯誤、不儲存任何尺寸", "含「相機權限」、status failed、沒有數值",
+              f"{'相機權限' in txt} / {d['status']} / {d['length']}", "相機權限" in txt and d["status"] == "failed" and d["length"] is None)
+        inspect_page(page, errs + [], f"[{vp}] 拒絕相機權限的畫面正常", f"{vp}_dims_ar_denied")
+        page.click("#m-manual")
+        settle(page)
+        check(f"[{vp}] 回到表單後顯示上次手機測量未完成", "含「沒有完成」", page.inner_text("#mpanel")[:40].replace("\n", " "),
+              "沒有完成" in page.inner_text("#mpanel"))
+        page.click("[data-m='manual']")
+        settle(page, 400)
+        page.fill("#d-length", "50")
+        page.fill("#d-width", "40")
+        page.fill("#d-height", "30")
+        page.click("#next")
+        settle(page)
+        d = dims_of(iid)
+        check(f"[{vp}] 拒絕權限後改用手動輸入，可以完成尺寸並進入下一步", "50×40×30、manual、Step 3",
+              f"{d['length']}×{d['width']}×{d['height']}、{d['method']}", (d["length"], d["width"], d["height"], d["method"]) == (50, 40, 30, "manual")
+              and "STEP 3 / 4" in page.inner_text("#view").upper())
+        ctx.close()
+
+        # 支援 AR 的裝置：測量頁中的 AR 完整流程（點選兩端量長、寬；垂直射線量高；重新測量；確認尺寸）
+        iid = bare_draft(f"AR 測量 {vp}")
+        ctx, page, errs = xr_page(vp, "device")
+        page.goto(f"{B}/#/sell/{iid}?step=1")
+        settle(page)
+        page.click("[data-m='camera']")
+        settle(page, 400)
+        check(f"[{vp}] 支援 AR 的裝置：Step 2 說明可以用 AR 或參考物", "說明含「支援 AR」與「參考物」", page.inner_text("#camera-panel")[:40].replace("\n", " "),
+              "支援 AR" in page.inner_text("#camera-panel") and "參考物" in page.inner_text("#camera-panel"))
+        page.click("#cam-start")
+        page.wait_for_selector("#m-ar-start", timeout=10000)
+        check(f"[{vp}] 測量頁顯示 AR 測量（不需參考物）與參考物拍照兩種方式", "有 AR 按鈕與 4 種參考物", page.inner_text("#m-ar-start"),
+              page.inner_text("#m-ar-start") == "使用 AR 測量" and page.locator("[data-ref]").count() == 4)
+        page.click("#m-ar-start")
+        page.wait_for_selector(".ar-overlay", timeout=5000)
+        page.wait_for_timeout(200)
+        check(f"[{vp}] 開始測量後進入 AR 畫面（進度、長寬高、準心、重新測量）", "步驟 1 / 3：長度",
+              page.inner_text("#ar-prog"), "步驟 1 / 3：長度" in page.inner_text("#ar-prog")
+              and page.locator(".ar-steps li").count() == 3 and page.locator("#ar-restart").count() == 1)
+
+        def tap(x, y, z):
+            page.evaluate(f"window.__xr.hit = {{x:{x}, y:{y}, z:{z}}}")
+            page.wait_for_timeout(80)
+            page.evaluate("window.__xr.select()")
+            page.wait_for_timeout(60)
+
+        def measure_all(length=0.6, width=0.4, height=0.3):
+            tap(0, 0, -1)
+            page.evaluate(f"window.__xr.hit = {{x:{length / 2}, y:0, z:-1}}")
+            page.wait_for_timeout(80)
+            live = page.inner_text("#ar-live")
+            tap(length, 0, -1)
+            tap(0, 0, -1)
+            tap(0, 0, -1 - width)
+            tap(0, 0, -1)  # 高度：先點底部地面
+            page.evaluate(f"window.__xr.hit = null; window.__xr.lookAt([0.5, 1.3, 0.2], [0, {height}, -1])")
+            page.wait_for_timeout(150)
+            hlive = page.inner_text("#ar-live")
+            page.evaluate("window.__xr.select()")
+            page.wait_for_timeout(100)
+            return live, hlive
+
+        live, hlive = measure_all()
+        check(f"[{vp}] AR 畫面即時顯示正在量的長度與高度", "長度 30 cm（量到一半）、高度 30 cm", f"{live} / {hlive}",
+              "30" in live and "30" in hlive)
+        res = page.inner_text("#ar-result")
+        check(f"[{vp}] 量完三邊顯示測量結果與確認／重新測量按鈕", "長 60、寬 40、高 30", res.replace("\n", " "),
+              all(x in res for x in ("長：60 cm", "寬：40 cm", "高：30 cm")) and page.locator("#ar-confirm").is_visible())
+        page.screenshot(path=str(SHOTS / f"{vp}_dims_ar_review.png"))
+        page.click("#ar-redo")
+        page.wait_for_timeout(150)
+        check(f"[{vp}] 重新測量：清除結果回到第 1 步", "步驟 1 / 3", page.inner_text("#ar-prog"),
+              "步驟 1 / 3" in page.inner_text("#ar-prog") and not page.locator("#ar-review").is_visible())
+        page.evaluate("window.__xr.lookAt([0, 1.2, 0], [0, 0, -1])")
+        measure_all(0.612, 0.4, 0.3)
+        check(f"[{vp}] 尚未確認前不會儲存尺寸", "資料庫沒有尺寸", str(dims_of(iid)["length"]), dims_of(iid)["length"] is None)
+        page.click("#ar-confirm")
+        page.wait_for_function(f"location.hash.startsWith('#/sell/{iid}')", timeout=10000)
+        settle(page)
+        d = dims_of(iid)
+        check(f"[{vp}] 確認尺寸後儲存三個尺寸、測量方式（AR）與時間", "61.2×40×30、mobile_ar、completed、有時間",
+              f"{d['length']}×{d['width']}×{d['height']}、{d['method']}、{d['status']}、{bool(d['measured_at'])}",
+              (d["length"], d["width"], d["height"], d["method"], d["status"]) == (61.2, 40, 30, "mobile_ar", "completed") and bool(d["measured_at"]))
+        check(f"[{vp}] 確認後帶回表單，顯示已確認的 AR 測量結果", "含「已確認的測量結果」「手機 AR 測量」與 61.2 cm",
+              page.inner_text("#mpanel")[:60].replace("\n", " "),
+              all(x in page.inner_text("#mpanel") for x in ("已確認的測量結果", "手機 AR 測量", "61.2")) and page.locator(".ar-overlay").count() == 0)
+        inspect_page(page, errs, f"[{vp}] 手機測量完成畫面正常", f"{vp}_dims_ar_done")
+
+        # AR 中斷：不留下任何數值，已確認的尺寸保留
+        page.click("#cam-start")
+        page.wait_for_selector("#m-ar-start", timeout=10000)
+        check(f"[{vp}] 重新測量時測量頁顯示目前已儲存的尺寸", "含 61.2×40×30", page.inner_text("#m-saved") if page.locator("#m-saved").count() else "無",
+              page.locator("#m-saved").count() == 1 and "61.2×40×30" in page.inner_text("#m-saved"))
+        page.click("#m-ar-start")
+        page.wait_for_selector(".ar-overlay", timeout=5000)
+        tap(0, 0, -1)
+        page.evaluate("window.__xr.interrupt()")
+        settle(page, 400)
+        d = dims_of(iid)
+        check(f"[{vp}] 重新測量途中 AR 中斷：顯示錯誤，保留先前確認的尺寸", "含「中斷」、仍是 61.2 / completed",
+              f"{'中斷' in page.inner_text('#view')} / {d['length']} / {d['status']}",
+              page.locator("#m-ar-error").count() == 1 and "中斷" in page.inner_text("#m-ar-error") and d["length"] == 61.2 and d["status"] == "completed")
+
+        # 回到表單切換為手動輸入：需確認，AR 數值清除
+        page.click("#m-back")
+        settle(page)
+        page.click("[data-m='manual']")
+        page.wait_for_selector("#cd-ok", timeout=5000)
+        check(f"[{vp}] 切換測量方式前提醒會清除目前尺寸", "對話框含 61.2×40×30 cm", page.inner_text("#modal-root")[:60].replace("\n", " "),
+              "61.2×40×30 cm" in page.inner_text("#modal-root"))
+        page.click("#cd-ok")
+        settle(page, 400)
+        d = dims_of(iid)
+        vals = [page.input_value(f"#d-{k}") for k in ("length", "width", "height")]
+        check(f"[{vp}] 切換後不混用舊資料：AR 數值清除、手動欄位為空", "None / manual / 三個空欄位",
+              f"{d['length']} / {d['method']} / {vals}", d["length"] is None and d["measured_at"] is None and d["method"] == "manual" and vals == ["", "", ""])
+        ctx.close()
+
+    # 商品詳細頁：顯示長、寬、高與測量方式（買家）
+    S = H(T["seller"])
+    iid = bare_draft("AR 詳細頁")
+    j(api.put(f"/api/seller/items/{iid}/dimensions/method", headers=S, json={"method": "mobile_ar"}))
+    j(api.post(f"/api/seller/items/{iid}/ar-measurement", headers=S, json={"length_cm": 61.2, "width_cm": 40, "height_cm": 30}))
+    j(api.post(f"/api/seller/items/{iid}/ai/describe", headers=S))
+    j(api.patch(f"/api/seller/items/{iid}", headers=S, json={"description_confirmed": True}))
+    j(api.post(f"/api/seller/items/{iid}/submit", headers=S))
+    j(reviewer().post(f"/api/reviewer/items/{iid}/approve", json={}))
+    for vp in VIEWPORTS:
+        ctx, page, errs = new_page(browser, vp, "buyer")
+        page.goto(f"{B}/#/item/{iid}")
+        settle(page)
+        txt = page.inner_text("#item-dims")
+        check(f"[{vp}] 商品詳細頁顯示長、寬、高與測量方式", "長：61.2 cm、寬：40 cm、高：30 cm、手機 AR 測量", txt.replace("\n", " "),
+              all(x in txt for x in ("長：61.2 cm", "寬：40 cm", "高：30 cm", "手機 AR 測量")))
+        inspect_page(page, errs, f"[{vp}] 商品詳細頁（尺寸）正常", f"{vp}_dims_item_detail")
+        ctx.close()
     browser.close()
 
     # ------------------------------------------------ 4. 以模擬相機實際掃描 QR Code

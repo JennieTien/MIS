@@ -58,7 +58,9 @@ def item_out(db: Session, item: Item, viewer: User | None = None, detail: bool =
         "status": item.status, "status_label": STATUS_LABELS.get(item.status, item.status),
         "category": {"id": item.category.id, "name": item.category.name, "slug": item.category.slug,
                      "is_electric": item.category.is_electric} if item.category else None,
-        "dims": {"length": item.length_cm, "width": item.width_cm, "height": item.height_cm, "source": item.dims_source},
+        "dims": {"length": item.length_cm, "width": item.width_cm, "height": item.height_cm, "source": item.dims_source,
+                 "method": item.measurement_method, "status": item.measurement_status,
+                 "measured_at": item.measured_at.isoformat() if item.measured_at else None},
         "seller_condition": item.seller_condition, "grade": item.grade, "function_test": function_test_label(item),
         "cover": next((p["url"] for p in photos if p["kind"] == "photo"), None),
         "location": slot_out(item.storage_slot, full),
@@ -85,8 +87,8 @@ def item_out(db: Session, item: Item, viewer: User | None = None, detail: bool =
 
 def ai_reference(db: Session, item: Item) -> dict:
     """給工作人員品管時參考：賣家最後一次 AI 分析與 AR 原始量測值（皆非最終結果）。"""
-    out = {"vision": None, "ar": None}
-    for kind in ("vision", "ar"):
+    out = {"vision": None, "ar": None, "photo": None}
+    for kind in ("vision", "ar", "photo_measure"):
         a = db.scalar(select(AIAnalysis).where(AIAnalysis.item_id == item.id, AIAnalysis.kind == kind)
                       .order_by(AIAnalysis.id.desc()))
         if not a:
@@ -95,6 +97,10 @@ def ai_reference(db: Session, item: Item) -> dict:
         if kind == "vision":
             data = {k: data.get(k) for k in ("product_name", "brand", "model_number", "condition_grade",
                                              "defects", "recommend_donation")}
+        if kind == "photo_measure":  # 測量照片走需要登入的 API（非公開網址）
+            for p in data.get("photos", []):
+                p["url"] = f"/api/seller/items/{item.id}/measure-photos/{p['file']}"
+            kind = "photo"
         out[kind] = {"provider": a.provider, "is_demo": a.is_demo, "created_at": dt(a.created_at), **data}
     return out
 

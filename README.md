@@ -44,6 +44,17 @@ export DX_REVIEWER_PASSWORD_HASH='pbkdf2_sha256$...'   # 保留單引號
 - 審核員只能使用審核功能（待審清單、核准、拒絕、要求補件、私訊、審核紀錄），不能刊登、預訂、交易或修改系統設定；一般使用者（含 Admin）也不能使用審核 API。
 - 審核紀錄只記錄共用帳號名稱，不代表個別操作人員。
 
+### 在手機上測試 AR 測量
+
+手機 AR 測量只能在**支援 ARCore 的 Android 手機 + Chrome** 使用，而且網頁必須是 HTTPS（或 `localhost`）。iPhone（含 LiDAR 機型）的瀏覽器不支援 WebXR，會顯示「不支援」並引導改用手動輸入。
+
+本機測試最簡單的方式是用 USB 把手機的 `localhost` 轉到電腦：
+
+1. 手機：設定 → 關於手機 → 連點「版本號碼」7 次開啟開發人員選項 → 開啟「USB 偵錯」
+2. 用 USB 線接電腦，手機上允許偵錯
+3. 電腦開 Chrome 輸入 `chrome://inspect`（Edge 用 `edge://inspect`）→ Port forwarding → 新增 `8001` → `localhost:8001`，勾選 Enable
+4. 手機 Chrome 打開 `http://localhost:8001`
+
 ## 環境變數
 
 | 變數 | 預設 | 說明 |

@@ -25,7 +25,7 @@ REVIEW_LABELS = {"pending": "等待審核", "approved": "審核通過", "rejecte
 ACTION_LABELS = {"submitted": "送出審核", "resubmitted": "重新送審", "approved": "同意上架", "rejected": "不同意上架",
                  "revision_requested": "要求補件", "qr_issued": "產生入庫 QR Code", "withdrawn": "取消申請"}
 SNAPSHOT_FIELDS = {
-    "title": "商品名稱", "category": "商品分類", "listing_type": "刊登方式", "price": "售價", "dims": "尺寸",
+    "title": "商品名稱", "category": "商品分類", "listing_type": "刊登方式", "price": "售價", "dims": "尺寸", "measurement_method": "尺寸測量方式",
     "usage_period": "使用時間", "seller_condition": "外觀狀況", "function_status": "功能測試狀態",
     "accessories": "配件", "has_manual": "說明書", "defects_note": "瑕疵說明", "description": "商品描述",
     "brand": "品牌", "model_number": "型號", "photos": "照片",
@@ -42,7 +42,8 @@ def snapshot(item: Item) -> dict:
     return {
         "title": item.title, "category": item.category.name if item.category else None,
         "listing_type": item.listing_type, "price": item.price,
-        "dims": [item.length_cm, item.width_cm, item.height_cm], "usage_period": item.usage_period,
+        "dims": [item.length_cm, item.width_cm, item.height_cm], "measurement_method": item.measurement_method,
+        "usage_period": item.usage_period,
         "seller_condition": item.seller_condition, "function_status": item.function_status,
         "accessories": item.accessories, "has_manual": item.has_manual, "defects_note": item.defects_note,
         "description": item.description, "brand": item.brand, "model_number": item.model_number,

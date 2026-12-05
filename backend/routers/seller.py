@@ -1,24 +1,26 @@
 import json
 import logging
+import re
 import uuid
 from datetime import datetime
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import state_machine as sm
-from ..auth import require_role
-from ..config import IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, TAIPEI, UPLOAD_DIR, VIDEO_TYPES
+from ..auth import get_current_user, has_role, require_role
+from ..config import IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, MEASURE_DIR, TAIPEI, UPLOAD_DIR, VIDEO_TYPES
 from ..database import get_db
-from ..models import AIAnalysis, Category, Inspection, Item, ItemPhoto, ItemStatus as S, User, WarehouseInventory
+from ..models import AIAnalysis, Category, Inspection, Item, ItemPhoto, ItemStatus as S, User, WarehouseInventory, utcnow
 from ..serializers import dt, inspection_out, item_out
 from ..services import checkin
 from ..services import review as review_svc
 from ..services.ai_copywriter import get_copywriter
-from ..services import pricing
+from ..services import photo_measure, pricing
 from ..services.ai_vision import get_vision_provider
 from ..settings_store import get_setting
 
@@ -54,7 +56,8 @@ class ItemUpdate(BaseModel):
     length_cm: Optional[float] = Field(default=None, gt=0, le=500)
     width_cm: Optional[float] = Field(default=None, gt=0, le=500)
     height_cm: Optional[float] = Field(default=None, gt=0, le=500)
-    dims_source: Optional[Literal["ar", "ar_edited", "manual"]] = None
+    # 舊版相容：PATCH 帶尺寸＝手動輸入（必須長寬高一起送）。手機 AR 的數值只能透過 /ar-measurement 寫入。
+    dims_source: Optional[Literal["manual"]] = None
     seller_condition: Optional[int] = Field(default=None, ge=1, le=5)
     usage_period: Optional[Literal["lt1", "1to2", "gt2"]] = None
     has_manual: Optional[bool] = None
@@ -95,6 +98,10 @@ def update_item(item_id: int, body: ItemUpdate, user: User = Depends(seller_only
     item = own_item(db, item_id, user)
     require_draft(item)
     data = body.model_dump(exclude_unset=True)
+    data.pop("dims_source", None)
+    dim_vals = {k: data.pop(k) for k in DIM_KEYS if k in data}
+    if dim_vals:
+        _set_manual_dims(item, dim_vals)
     if "category_id" in data and data["category_id"] is not None and not db.get(Category, data["category_id"]):
         raise HTTPException(400, "類別不存在")
     content_fields = set(data) - {"description", "description_confirmed"}
@@ -106,10 +113,8 @@ def update_item(item_id: int, body: ItemUpdate, user: User = Depends(seller_only
     if "description" in data and (item.description != old_description or not item.description_source):
         item.description_source = "manual"  # 賣家改寫過生成的草稿，就不再標示為 AI／範本產生
     # 商品資料改了，描述需要重新確認
-    if content_fields and "description_confirmed" not in data:
+    if (content_fields or dim_vals) and "description_confirmed" not in data:
         item.description_confirmed = False
-    if any(k in data for k in ("length_cm", "width_cm", "height_cm")) and "dims_source" not in data:
-        item.dims_source = "manual"
     db.commit()
     return item_out(db, item, user, detail=True)
 
@@ -222,28 +227,257 @@ def price_suggestion(category_id: Optional[int] = None, item_id: Optional[int] =
                            exclude_item_id=item.id if item else None)
 
 
+# ---------- 商品尺寸：手動輸入／手機 AR 測量（二選一） ----------
+DIM_KEYS = ("length_cm", "width_cm", "height_cm")
+METHOD_LABEL = {"manual": "手動輸入", "mobile_ar": "手機 AR 測量", "mobile_photo": "手機相機測量（參考物）",
+                "camera": "手機相機測量"}
+CAMERA = {"mobile_ar", "mobile_photo"}  # 同屬「手機相機測量」：在測量頁可以改用另一種，確認後才取代原本的結果
+
+
+def _clear_dims(item: Item, status: str = "not_measured") -> None:
+    item.length_cm = item.width_cm = item.height_cm = None
+    item.dims_source = None
+    item.measured_at = None
+    item.measurement_status = status
+
+
+def _family(method: Optional[str]) -> Optional[str]:
+    return "camera" if method in CAMERA else method
+
+
+def _require_method(item: Item, method: str) -> None:
+    """尚未選擇時採用這次的方式；已選另一種方式（手動 ↔ 手機相機）時拒絕，避免兩種方式的數值混用。"""
+    if item.measurement_method and _family(item.measurement_method) != _family(method):
+        raise HTTPException(409, f"目前選擇的是「{METHOD_LABEL[_family(item.measurement_method)]}」，"
+                                 f"請先切換為「{METHOD_LABEL[_family(method)]}」（切換會清除目前的尺寸）")
+    if not item.measurement_method:
+        _clear_dims(item)
+        item.measurement_method = method
+
+
+def _set_manual_dims(item: Item, vals: dict) -> None:
+    # 已有完整的手動尺寸時，可以只改其中一邊；其他情況必須三邊一起送
+    if item.measurement_method == "manual" and item.measurement_status == "completed":
+        vals = {k: getattr(item, k) for k in DIM_KEYS} | vals
+    if set(vals) != set(DIM_KEYS) or any(vals[k] is None for k in DIM_KEYS):
+        raise HTTPException(400, "請同時填寫長、寬、高（單位 cm）")
+    _require_method(item, "manual")
+    item.length_cm, item.width_cm, item.height_cm = (round(float(vals[k]), 1) for k in DIM_KEYS)
+    item.dims_source = "manual"
+    item.measured_at = None
+    item.measurement_status = "completed"
+
+
+class MethodBody(BaseModel):
+    method: Literal["manual", "mobile_ar", "mobile_photo"]
+
+
+@router.put("/items/{item_id}/dimensions/method")
+def choose_measurement_method(item_id: int, body: MethodBody, user: User = Depends(seller_only),
+                              db: Session = Depends(get_db)):
+    """選擇或切換測量方式。切換時清除原本的尺寸，兩種方式的數值不會同時存在。"""
+    item = own_item(db, item_id, user)
+    require_draft(item)
+    # 手機相機的兩種方式之間切換不清除：要等新的結果確認後才取代
+    if _family(item.measurement_method) != _family(body.method):
+        had_dims = item.measurement_status == "completed"
+        _clear_dims(item)
+        item.measurement_method = body.method
+        if had_dims:
+            item.description_confirmed = False
+        db.commit()
+    return item_out(db, item, user, detail=True)
+
+
+class ManualDims(BaseModel):
+    length_cm: float = Field(gt=0, le=500)
+    width_cm: float = Field(gt=0, le=500)
+    height_cm: float = Field(gt=0, le=500)
+
+
+@router.put("/items/{item_id}/dimensions/manual")
+def save_manual_dims(item_id: int, body: ManualDims, user: User = Depends(seller_only), db: Session = Depends(get_db)):
+    item = own_item(db, item_id, user)
+    require_draft(item)
+    _set_manual_dims(item, body.model_dump())
+    item.description_confirmed = False
+    db.commit()
+    return item_out(db, item, user, detail=True)
+
+
+class ARSide(BaseModel):
+    """單一邊的量測方式與原始點位（公尺，裝置座標），留存供工作人員比對。"""
+    method: Literal["hit-test", "vertical-ray"]
+    points: list[list[float]] = Field(default_factory=list, max_length=4)
+
+
 class ARMeasurement(BaseModel):
     length_cm: float = Field(gt=0, le=500)
     width_cm: float = Field(gt=0, le=500)
     height_cm: float = Field(gt=0, le=500)
     device: str = Field(default="", max_length=200)
+    sides: dict[Literal["length", "width", "height"], ARSide] = Field(default_factory=dict)
 
 
 @router.post("/items/{item_id}/ar-measurement")
 def save_ar_measurement(item_id: int, body: ARMeasurement, user: User = Depends(seller_only),
                         db: Session = Depends(get_db)):
-    """記錄裝置實際量到的 AR 數值（原始值留存供工作人員比對），並設為商品尺寸。"""
+    """使用者在 AR 畫面按「確認尺寸」後呼叫：三邊都必須是裝置實際量到的值，才設為正式尺寸。
+    原始數值與點位留存供工作人員比對。WebXR 不提供誤差資訊，因此不記錄（也不自行估算）可信度。"""
     item = own_item(db, item_id, user)
     require_draft(item)
+    _require_method(item, "mobile_ar")
     dims = [round(body.length_cm, 1), round(body.width_cm, 1), round(body.height_cm, 1)]
     db.add(AIAnalysis(item_id=item.id, kind="ar", provider="webxr-hit-test", is_demo=False,
                       result_json=json.dumps({"length_cm": dims[0], "width_cm": dims[1], "height_cm": dims[2],
-                                              "device": body.device}, ensure_ascii=False)))
+                                              "device": body.device,
+                                              "sides": {k: v.model_dump() for k, v in body.sides.items()}},
+                                             ensure_ascii=False)))
     item.length_cm, item.width_cm, item.height_cm = dims
-    item.dims_source = "ar"
+    item.measurement_method = "mobile_ar"   # 手機相機測量中改用 AR 時，記錄實際使用的方式
+    item.dims_source = "mobile_ar"
+    item.measured_at = utcnow()
+    item.measurement_status = "completed"
     item.description_confirmed = False
     db.commit()
     return item_out(db, item, user, detail=True)
+
+
+class ARFailure(BaseModel):
+    reason: Literal["unsupported", "permission", "session_failed", "tracking_lost",
+                    "camera_error", "no_reference", "low_light", "unreliable"]
+    detail: str = Field(default="", max_length=200)
+
+
+@router.post("/items/{item_id}/ar-measurement/failed")
+def report_ar_failure(item_id: int, body: ARFailure, user: User = Depends(seller_only), db: Session = Depends(get_db)):
+    """AR 測量失敗：不寫入任何不完整的數值。已經確認過的尺寸保留不動。"""
+    item = own_item(db, item_id, user)
+    require_draft(item)
+    if item.measurement_method not in CAMERA:
+        raise HTTPException(409, "目前沒有選擇手機相機測量")
+    if item.measurement_status != "completed":
+        _clear_dims(item, status="failed")
+    db.add(AIAnalysis(item_id=item.id, kind="ar_failed", provider="webxr-hit-test", is_demo=False,
+                      result_json=json.dumps({"reason": body.reason, "detail": body.detail}, ensure_ascii=False)))
+    db.commit()
+    return item_out(db, item, user, detail=True)
+
+
+# ---------- 參考物拍照測量 ----------
+class PhotoInfo(BaseModel):
+    width: int = Field(gt=0, le=6000)
+    height: int = Field(gt=0, le=6000)
+    corners: list[list[float]] = Field(min_length=4, max_length=4)   # 參考物四角：左上、右上、右下、左下（像素）
+    corner_source: Literal["auto", "manual"] = "manual"              # 自動辨識或使用者手動對準
+
+
+class PhotoSide(BaseModel):
+    photo: int = Field(ge=0, le=2)
+    points: list[list[float]] = Field(min_length=2, max_length=2)    # 兩個端點（像素）
+    cm: float = Field(gt=0, le=500)                                  # 使用者在畫面上看到並確認的數值
+
+
+class PhotoMeasurement(BaseModel):
+    reference: Literal["marker10", "marker18", "a4", "card"]
+    photos: list[PhotoInfo] = Field(min_length=1, max_length=3)
+    sides: dict[Literal["length", "width", "height"], PhotoSide]
+    device: str = Field(default="", max_length=200)
+
+
+@router.post("/items/{item_id}/photo-measurement")
+async def save_photo_measurement(item_id: int, payload: str = Form(...), files: list[UploadFile] = File(...),
+                                 user: User = Depends(seller_only), db: Session = Depends(get_db)):
+    """使用者按「確認並帶回表單」後呼叫：上傳測量照片與點位。後端用參考物四角與端點重新計算，
+    與畫面上的數值不符、或不可靠時拒絕；通過後才設為正式尺寸。照片存在非公開資料夾，供工作人員比對。"""
+    item = own_item(db, item_id, user)
+    require_draft(item)
+    try:
+        data = PhotoMeasurement.model_validate_json(payload)
+    except ValueError as e:
+        raise HTTPException(422, f"測量資料格式錯誤：{e}") from e
+    if set(data.sides) != {"length", "width", "height"}:
+        raise HTTPException(400, "長、寬、高都必須量測")
+    if len({s.photo for s in data.sides.values()}) < 2:
+        raise HTTPException(400, "不能只用一張照片推算長、寬、高：請另外拍一張不同角度的照片（例如側面）來量另一邊")
+    if len(files) != len(data.photos):
+        raise HTTPException(400, "照片數量與測量資料不符")
+    if any(s.photo >= len(data.photos) for s in data.sides.values()):
+        raise HTTPException(400, "測量資料指向不存在的照片")
+    used = {s.photo for s in data.sides.values()}
+    if used != set(range(len(data.photos))):
+        raise HTTPException(400, "每一張上傳的照片都必須用來量測至少一邊")
+
+    from PIL import Image
+    import io
+    blobs = []
+    for f, info in zip(files, data.photos):
+        if f.content_type not in ("image/jpeg", "image/png", "image/webp"):
+            raise HTTPException(400, "測量照片格式不支援（JPG/PNG/WebP）")
+        raw = await f.read(MAX_IMAGE_BYTES + 1)
+        if len(raw) > MAX_IMAGE_BYTES:
+            raise HTTPException(400, f"測量照片太大（上限 {MAX_IMAGE_BYTES // 1024 // 1024} MB）")
+        try:
+            with Image.open(io.BytesIO(raw)) as im:
+                im.verify()
+            with Image.open(io.BytesIO(raw)) as im:
+                size = im.size
+        except Exception:
+            raise HTTPException(400, "無法讀取測量照片")
+        if size != (info.width, info.height):  # 點位是以這張照片的像素為準
+            raise HTTPException(400, "照片尺寸與測量資料不符，請重新拍攝")
+        blobs.append((raw, IMAGE_TYPES[f.content_type]))
+
+    results = {}
+    for key, side in data.sides.items():
+        info = data.photos[side.photo]
+        try:
+            r = photo_measure.evaluate(info.corners, data.reference, side.points[0], side.points[1], info.width, info.height,
+                                       info.corner_source)
+        except photo_measure.MeasureError as e:
+            raise HTTPException(422, f"{ {'length': '長', 'width': '寬', 'height': '高'}[key]}：{e}") from e
+        if abs(r["cm"] - side.cm) > max(0.3, 0.01 * r["cm"]):
+            raise HTTPException(422, "畫面上的數值與照片上的點位不符，請重新測量")
+        results[key] = {**r, "photo": side.photo, "points": side.points}
+
+    _require_method(item, "mobile_photo")
+    MEASURE_DIR.mkdir(parents=True, exist_ok=True)
+    names = []
+    for raw, ext in blobs:
+        name = f"{uuid.uuid4().hex}{ext}"
+        (MEASURE_DIR / name).write_bytes(raw)
+        names.append(name)
+    db.add(AIAnalysis(item_id=item.id, kind="photo_measure", provider="reference-homography", is_demo=False,
+                      result_json=json.dumps({
+                          "reference": data.reference, "device": data.device,
+                          "photos": [{"file": n, "width": p.width, "height": p.height, "corners": p.corners,
+                                      "corner_source": p.corner_source} for n, p in zip(names, data.photos)],
+                          "sides": results}, ensure_ascii=False)))
+    item.length_cm, item.width_cm, item.height_cm = (results[k]["cm"] for k in ("length", "width", "height"))
+    item.measurement_method = "mobile_photo"
+    item.dims_source = "mobile_photo"
+    item.measured_at = utcnow()
+    item.measurement_status = "completed"
+    item.description_confirmed = False
+    db.commit()
+    out = item_out(db, item, user, detail=True)
+    out["photo_measurement"] = {k: {"cm": v["cm"], "error_cm": v["error_cm"]} for k, v in results.items()}
+    return out
+
+
+@router.get("/items/{item_id}/measure-photos/{name}")
+def measure_photo(item_id: int, name: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """測量照片只給賣家本人與工作人員、管理員看。"""
+    item = db.get(Item, item_id)
+    if not item or not (item.seller_id == user.id or has_role(user, "staff") or has_role(user, "admin")):
+        raise HTTPException(404, "找不到照片")
+    if not re.fullmatch(r"[0-9a-f]{32}\.(jpg|png|webp)", name):
+        raise HTTPException(404, "找不到照片")
+    owned = db.scalars(select(AIAnalysis.result_json).where(AIAnalysis.item_id == item.id,
+                                                             AIAnalysis.kind == "photo_measure")).all()
+    if not any(name in r for r in owned) or not (MEASURE_DIR / name).is_file():
+        raise HTTPException(404, "找不到照片")
+    return FileResponse(MEASURE_DIR / name, headers={"Cache-Control": "private, max-age=3600"})
 
 
 class SubmitBody(BaseModel):

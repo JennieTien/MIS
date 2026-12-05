@@ -716,3 +716,52 @@ python -m pytest -q
 - PostgreSQL：本次沒有執行 pytest、API QA 與升級測試。程式沿用既有的 PostgreSQL 鎖定方式（`FOR NO KEY UPDATE`、條件式 UPDATE、部分唯一索引），但沒有實際驗證。
 - 真實 HTTPS 部署下的 `Secure` Cookie（`DX_COOKIE_SECURE=1`）：沒有測試。
 - 真實手機瀏覽器：手機版畫面為 Edge 模擬。
+
+---
+
+## 9. 新功能測試：商品尺寸手動輸入與手機 AR 測量（2026-12-05）
+
+- **環境**：Windows 11、SQLite、Microsoft Edge（headless）。Dev 模式測試伺服器使用全新資料夾，與本機正式資料庫分開。
+- **重要**：這台電腦沒有 AR 裝置。AR 流程是用**模擬的 WebXR 裝置**（`qa/fake_webxr.js`，只在測試時注入）跑頁面上真實的程式碼：模擬裝置只提供手機位置與點選到的 3D 點，距離與高度仍由正式程式計算。**真實手機的追蹤與準確度尚未測試**。
+- PostgreSQL 本次沒有執行。
+
+### 9.1 結果摘要
+
+| 測試類別 | 項目數 | Pass | Fail | 說明 |
+|---|---|---|---|---|
+| 自動化測試 pytest（SQLite） | 129 | 129 | 0 | 新增 `test_dimensions.py` 16 項、`test_ar_math.py` 23 項 |
+| API 黑箱測試 | 237 | 237 | 0 | 舊的上架方式（PATCH 帶尺寸）仍可用 |
+| 介面測試（電腦版＋手機版） | 306 | 306 | 0 | 新增尺寸與 AR 流程 56 項 |
+| 伺服器錯誤紀錄 | 2,349 個請求 | — | — | 0 個 HTTP 500、0 個 Traceback |
+| 資料庫升級 | 2 個資料庫 | 2 | 0 | 見 9.3 |
+
+### 9.2 指定測試項目對照
+
+| # | 情境 | 結果 | 測試位置 |
+|---|---|---|---|
+| 1 | 手動輸入完整長寬高，可以成功提交 | Pass：儲存為 manual / completed，可以送審 | `test_manual_complete_dims_can_be_submitted`；UI QA |
+| 2 | 手動輸入缺少任一尺寸時，無法提交 | Pass：缺長、寬、高任一邊都被拒，狀態維持未測量，送審回 400；介面顯示「高：請填寫」 | `test_missing_dimension_blocks_submit`；UI QA |
+| 3 | 手動輸入 0、負數或無效文字時，顯示錯誤 | Pass：介面三個欄位分別顯示「請輸入數字」「必須大於 0」；後端拒絕 0、-5、abc、空白、null、501、NaN、Infinity | `test_invalid_manual_values_rejected`、`test_parse_dim_*`；UI QA |
+| 4 | 支援 AR 的裝置可以進入真正的測量流程 | Pass（模擬裝置）：進入 AR 畫面，顯示進度、即時數值；點兩端量出 60 cm、40 cm，垂直射線量出 30 cm | UI QA（模擬 WebXR）；幾何計算 `test_vertical_ray_height` 從 3 個不同位置量 45 cm 皆正確 |
+| 5 | 不支援 AR 的裝置會顯示替代提示 | Pass：沒有 WebXR、或有 WebXR 但不支援 AR，都顯示「目前裝置不支援手機 AR 測量，請改用手動輸入」，可一鍵改用手動輸入 | UI QA |
+| 6 | 拒絕相機權限時，可以正常返回手動輸入 | Pass：顯示相機權限錯誤，不儲存任何數值（狀態 failed），改用手動輸入後可完成並進下一步 | UI QA；`test_ar_failure_never_stores_partial_values` |
+| 7 | 手機測量完成後，可以確認並儲存三個尺寸 | Pass：按確認前資料庫沒有尺寸；按確認後儲存 61.2 × 40 × 30、mobile_ar、測量時間 | UI QA；`test_ar_result_saved_only_when_confirmed_and_complete` |
+| 8 | 切換測量方式時，不會混用舊的尺寸資料 | Pass：切換前跳出確認並顯示會清除的尺寸；切換後數值、測量時間清空，另一種方式的 API 回 409 | `test_switching_method_clears_old_values`；UI QA |
+| 9 | 商品詳細頁正確顯示尺寸及測量方式 | Pass：顯示「長：61.2 cm、寬：40 cm、高：30 cm」與「測量方式：手機 AR 測量」 | `test_detail_page_shows_dims_and_method`；UI QA |
+
+其他：AR 途中中斷會顯示錯誤，並保留先前已確認的尺寸；AR 畫面的「重新測量」會清除結果、回到第 1 步；送審後不能修改尺寸；資料庫拒絕「完成但缺一邊」「有數值但標示未測量」「不存在的方式」「手動輸入卻有 AR 時間」。
+
+### 9.3 資料庫升級
+
+| 資料庫 | 結果 |
+|---|---|
+| 本機 `data/dorm_exchange.db` 的複本（沒有 CHECK，14 件商品） | 新增三個欄位並轉換資料：2 件手動 → manual / completed、7 件工作人員實測 → staff / completed、5 件沒有尺寸 → not_measured；資料列不變，連續執行兩次結果相同 |
+| 上一版程式（`77af972`）建立的資料庫（有 CHECK），另加入 AR、AR 後手動修改、只填一部分三種舊資料 | 重建 `items`：ar → mobile_ar（保留原本的測量時間）、ar_edited → manual、部分尺寸清空；新 CHECK 生效；`integrity_check`、`foreign_key_check` 通過 |
+
+本機正式資料庫已在重新啟動時自動升級，升級前備份在 `data/backup/dorm_exchange.before-dims-20261205.db`。
+
+### 9.4 未測試項目
+
+- **真實手機的 AR 測量**：追蹤、點選手感、準確度都需要用支援 ARCore 的 Android 手機實測。
+- iPhone：瀏覽器不支援 WebXR，只能驗證「不支援」提示與手動輸入。
+- PostgreSQL 的升級與測試。

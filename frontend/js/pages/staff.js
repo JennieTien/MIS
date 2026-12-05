@@ -1,10 +1,11 @@
-import { get, post } from "../api.js";
+import { get, post, session } from "../api.js";
 import { startScanner } from "../scanner.js";
-import { payBadge, DIMS_SOURCE, FUNC_STATUS, USAGE, ACCESSORIES, dims, esc, fmtDate, fmtDateTime, icon, locationText, modal, price, resBadge, run,
+import { payBadge, MEASURE_METHOD, FUNC_STATUS, USAGE, ACCESSORIES, dims, esc, fmtDate, fmtDateTime, icon, locationText, modal, price, resBadge, run,
   slotText, statusBadge, thumb, toast } from "../ui.js";
 
 const TABS = [["scan", "掃描 QR Code"], ["checkin", "入庫確認"], ["inspect", "品管"], ["inventory", "倉儲庫存"], ["slots", "儲位"],
   ["gate", "閘門紀錄"], ["pickup", "Open Day 取貨"], ["walkin", "現場現貨"]];
+const REF_LABEL = { marker10: "校正標記 10 cm", marker18: "校正標記 18 cm", a4: "A4 紙", card: "標準卡片" };
 const CHECKIN_PREFIX = "DX1:checkin:";
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 
@@ -147,7 +148,7 @@ export async function render(view) {
     const media = it.photos || [];
     return `<div class="row" style="align-items:flex-start;gap:12px"><div class="lrow" style="padding:0;box-shadow:none;background:none"><div class="pic">${thumb(it)}</div></div>
       <div class="grow"><div class="ttl" style="font-size:16px">${esc(it.title)}</div><div class="small">${price(it)}・${esc(it.category?.name || "")}${it.category?.is_electric ? "（電器）" : ""}</div>
-        <div class="small muted">賣家申報尺寸：${dims(it.dims)}${it.dims.source ? `（${DIMS_SOURCE[it.dims.source]}）` : ""}</div>
+        <div class="small muted">賣家申報尺寸：${dims(it.dims)}${it.dims.method ? `（${MEASURE_METHOD[it.dims.method]}）` : ""}</div>
         <div class="small muted">賣家自評 ${it.seller_condition || "—"}/5・使用 ${USAGE[it.usage_period] || "—"}・配件 ${ACCESSORIES[it.accessories] || "—"}${it.function_status ? `・功能申報：${FUNC_STATUS[it.function_status]}` : ""}</div>
         ${it.defects_note ? `<div class="small">瑕疵：${esc(it.defects_note)}</div>` : ""}</div></div>
       ${media.length ? `<div class="thumbs">${media.map((m) => `<a class="t" href="${esc(m.url)}" target="_blank" rel="noopener">${m.kind === "video" ? `<video src="${esc(m.url)}" muted></video><span class="badge kind">影片</span>` : `<img src="${esc(m.url)}" alt="">`}</a>`).join("")}</div>` : ""}
@@ -155,8 +156,8 @@ export async function render(view) {
   }
 
   function aiRefHTML(ref) {
-    if (!ref || (!ref.vision && !ref.ar)) return "";
-    const v = ref.vision, a = ref.ar;
+    if (!ref || (!ref.vision && !ref.ar && !ref.photo)) return "";
+    const v = ref.vision, a = ref.ar, ph = ref.photo;
     const G = { like_new: "Like New", good: "Good", fair: "Fair", poor: "Poor" };
     const rows = [];
     if (v && v.is_demo) rows.push("賣家執行的是 Demo 照片檢查，沒有 AI 外觀判讀");
@@ -166,7 +167,50 @@ export async function render(view) {
       if (v.defects?.length) rows.push(`AI 標示瑕疵：${esc(v.defects.join("、"))}`);
     }
     if (a) rows.push(`AR 原始量測：${a.length_cm}×${a.width_cm}×${a.height_cm} cm`);
-    return `<details class="small"><summary>賣家 AI／AR 參考（僅供參考，請以實物為準）</summary><ul class="muted">${rows.map((r) => `<li>${r}</li>`).join("")}</ul></details>`;
+    if (ph) {
+      const s = ph.sides || {};
+      const side = (k, zh) => (s[k] ? `${zh} ${s[k].cm} cm（±${s[k].error_cm}，第 ${s[k].photo + 1} 張）` : "");
+      rows.push(`參考物拍照測量（${esc(REF_LABEL[ph.reference] || ph.reference)}）：${[side("length", "長"), side("width", "寬"), side("height", "高")].filter(Boolean).join("、")}`);
+      rows.push(`參考物角點：${(ph.photos || []).map((x, i) => `第 ${i + 1} 張${x.corner_source === "auto" ? "自動辨識" : "賣家手動對準"}`).join("、")}・綠框＝參考物、紅線＝量測的兩端，請確認是否對準`);
+    }
+    return `<details class="small" ${ph ? "open" : ""}><summary>賣家 AI／手機測量參考（僅供參考，請以實物為準）</summary><ul class="muted">${rows.map((r) => `<li>${r}</li>`).join("")}</ul>
+      ${ph ? `<div class="mphotos" id="mphotos">${(ph.photos || []).map((x, i) => `<canvas class="mphoto" data-i="${i}" aria-label="測量照片 ${i + 1}"></canvas>`).join("")}</div>` : ""}</details>`;
+  }
+
+  /** 測量照片需登入才能取得（非公開網址）：帶 token 下載後畫出參考物四角與量測端點，供工作人員比對。 */
+  async function drawMeasurePhotos(box, ph) {
+    if (!ph) return;
+    for (const [i, info] of (ph.photos || []).entries()) {
+      const c = box.querySelector(`.mphoto[data-i="${i}"]`);
+      if (!c) continue;
+      try {
+        const res = await fetch(info.url, { headers: { Authorization: `Bearer ${session.token}` } });
+        if (!res.ok) throw new Error(res.status);
+        const bmp = await createImageBitmap(await res.blob());
+        const k = Math.min(1, 640 / bmp.width);
+        c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+        const ctx = c.getContext("2d");
+        ctx.drawImage(bmp, 0, 0, c.width, c.height);
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = "#2fd35a";
+        ctx.beginPath();
+        info.corners.forEach(([x, y], j) => (j ? ctx.lineTo(x * k, y * k) : ctx.moveTo(x * k, y * k)));
+        ctx.closePath();
+        ctx.stroke();
+        ctx.font = "600 15px system-ui, sans-serif";
+        for (const [key, sd] of Object.entries(ph.sides || {})) {
+          if (sd.photo !== i) continue;
+          const [[x1, y1], [x2, y2]] = sd.points.map(([x, y]) => [x * k, y * k]);
+          ctx.strokeStyle = "#ff3b5c"; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+          const t = `${{ length: "長", width: "寬", height: "高" }[key]} ${sd.cm}`;
+          ctx.fillStyle = "rgba(0,0,0,.7)"; ctx.fillRect((x1 + x2) / 2 - 4, (y1 + y2) / 2 - 18, ctx.measureText(t).width + 8, 18);
+          ctx.fillStyle = "#fff"; ctx.fillText(t, (x1 + x2) / 2, (y1 + y2) / 2 - 5);
+        }
+      } catch {
+        c.replaceWith(Object.assign(document.createElement("p"), { className: "tiny muted", textContent: `第 ${i + 1} 張測量照片無法載入` }));
+      }
+    }
   }
 
   async function inspectionForm(box, it) {
@@ -189,6 +233,7 @@ export async function render(view) {
         <div class="field"><div class="label">未通過時建議</div><select id="sg" class="select"><option value="">—</option><option value="donate">改為捐贈</option><option value="recycle">環保回收</option><option value="return">請賣家取回</option></select></div>
         <div class="row"><button class="btn ok grow" id="pass">品管通過・開放預訂</button><button class="btn danger" id="fail">未通過</button></div>
       </div>`;
+    drawMeasurePhotos(box, it.ai_reference?.photo);
     const pick = (id) => { let v = null; box.querySelectorAll(`#${id} [data-v]`).forEach((b) => b.addEventListener("click", () => { v = b.dataset.v; box.querySelectorAll(`#${id} [data-v]`).forEach((x) => x.classList.toggle("on", x === b)); })); return () => v; };
     const ft = elec ? pick("ft") : () => "not_applicable";
     const gr = pick("gr");

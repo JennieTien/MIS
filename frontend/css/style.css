@@ -349,11 +349,43 @@ table.data tr:last-child td { border-bottom: 0; }
 .modal h3 { margin-bottom: 10px; }
 
 /* AR overlay */
+/* 手機 AR 測量畫面（WebXR dom-overlay；相機畫面由 AR 工作階段顯示在下層） */
 .ar-overlay { position: fixed; inset: 0; z-index: 200; pointer-events: none; color: #fff; font-family: var(--sans); }
-.ar-overlay .hud { position: absolute; left: 12px; right: 12px; top: 16px; background: rgba(0,0,0,.6); border-radius: 12px; padding: 12px 14px; pointer-events: auto; }
-.ar-overlay .reticle { position: absolute; left: 50%; top: 50%; width: 28px; height: 28px; margin: -14px 0 0 -14px; border: 2px solid #fff; border-radius: 50%; }
+.ar-overlay [hidden] { display: none !important; }
+.ar-overlay .ar-draw { position: absolute; inset: 0; width: 100%; height: 100%; }
+.ar-overlay .ar-draw .pt { fill: #8BE39B; stroke: #fff; stroke-width: 2; }
+.ar-overlay .ar-draw .ln { stroke: #8BE39B; stroke-width: 3; stroke-dasharray: 8 5; }
+.ar-overlay .hud { position: absolute; left: 12px; right: 12px; top: 16px; background: rgba(20,24,30,.72); border-radius: 14px; padding: 12px 14px; pointer-events: auto; }
+.ar-overlay .ar-prog { font-size: 13px; opacity: .9; }
+.ar-overlay .ar-steps { list-style: none; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 10px 0 8px; padding: 0; }
+.ar-overlay .ar-steps li { background: rgba(255,255,255,.12); border-radius: 10px; padding: 6px 8px; font-size: 13px; display: flex; justify-content: space-between; }
+.ar-overlay .ar-steps li.on { outline: 2px solid #fff; }
+.ar-overlay .ar-steps li.done { background: rgba(139,227,155,.28); }
+.ar-overlay .ar-hint { font-size: 14px; line-height: 1.45; }
+.ar-overlay .ar-live { font-size: 26px; font-weight: 700; margin-top: 4px; min-height: 1.2em; }
+.ar-overlay .reticle { position: absolute; left: 50%; top: 50%; width: 30px; height: 30px; margin: -15px 0 0 -15px; border: 3px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0,0,0,.4); }
 .ar-overlay .reticle.hit { border-color: #8BE39B; }
-.ar-overlay .bottom { position: absolute; left: 12px; right: 12px; bottom: 24px; display: flex; gap: 10px; pointer-events: auto; }
+.ar-overlay .bottom { position: absolute; left: 12px; right: 12px; bottom: 24px; display: flex; gap: 8px; pointer-events: auto; }
+.ar-overlay .bottom .btn { flex: 1; background: rgba(255,255,255,.92); }
+.ar-overlay .bottom .btn.danger { background: var(--bad, #b5483b); color: #fff; }
+.ar-overlay .ar-review { position: absolute; left: 12px; right: 12px; bottom: 24px; background: #fff; color: var(--ink); border-radius: 16px; padding: 16px; pointer-events: auto; }
+.ar-overlay .ar-review .row .btn { flex: 1; }
+
+/* 商品尺寸：測量方式二選一 */
+.method-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.method-card { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left; cursor: pointer;
+  border: 1.5px solid var(--line); background: #fff; border-radius: var(--radius); padding: 14px; font: inherit; color: inherit; min-height: 44px; }
+.method-card .mi { width: 26px; height: 26px; color: var(--primary); }
+.method-card strong { font-size: 16px; color: var(--primary-ink); }
+.method-card.on { border-color: var(--primary); background: var(--primary-tint); box-shadow: 0 0 0 2px var(--primary-tint); }
+.method-card:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.field-err { color: var(--bad, #b5483b); font-size: 12px; min-height: 1em; margin-top: 4px; }
+.input.invalid { border-color: var(--bad, #b5483b); background: #fff7f5; }
+.dims-list { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.dims-list b { font-size: 1.05em; }
+.ar-guide { margin: 0; padding-left: 20px; line-height: 1.7; color: var(--muted); }
+.ar-done { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; background: #fff; display: grid; gap: 8px; }
+@media (max-width: 420px) { .method-pick { grid-template-columns: 1fr; } }
 
 .skeleton { background: linear-gradient(90deg, var(--bg-deep), var(--surface-2), var(--bg-deep)); background-size: 200% 100%; animation: sk 1.2s infinite; border-radius: 8px; }
 @keyframes sk { to { background-position: -200% 0; } }
@@ -454,3 +486,45 @@ table.data tr:last-child td { border-bottom: 0; }
 .msg.mine { align-self: flex-end; text-align: right; }
 .msg .bubble { display: inline-block; text-align: left; background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; white-space: pre-wrap; word-break: break-word; }
 .msg.mine .bubble { background: var(--primary-tint); border-color: var(--primary-tint); }
+
+/* 手機相機測量（#/measure/:id） */
+.bad-text { color: var(--bad); }
+.warn-text { color: #8a5a00; }
+.ok-text { color: #2f7a43; }
+.ref-pick .method-card { padding: 12px; }
+.mstep { gap: 10px; display: flex; flex-direction: column; }
+.mstep-body { display: flex; gap: 12px; align-items: flex-start; }
+.mstep-thumb { width: 84px; height: 84px; flex: none; object-fit: cover; border-radius: 8px; background: var(--bg-deep); }
+.empty-thumb { display: grid; place-items: center; color: var(--ink-3, #888); }
+.empty-thumb svg { width: 28px; height: 28px; }
+.mstep-sides { list-style: none; margin: 0; padding: 0; font-size: 14px; }
+.mstep-sides li { padding: 1px 0; }
+.mresult-dims { font-size: 20px; color: var(--primary-ink); margin-top: 4px; }
+.mresult-dims b { font-size: 24px; }
+.pe-host { margin-top: 12px; display: flex; justify-content: center; }
+.pe-canvas { display: block; touch-action: none; border-radius: 8px; background: #000; cursor: crosshair; user-select: none; -webkit-user-select: none; }
+.pe-loupe { position: fixed; z-index: 300; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 4px 18px rgba(0,0,0,.45); pointer-events: none; }
+.mlive { margin-top: 10px; min-height: 48px; }
+.mlive-value { font-size: 18px; color: var(--primary-ink); }
+.mlive-value b { font-size: 26px; }
+.measure-cam video { object-fit: contain; }
+.measure-cam .mc-live { position: absolute; pointer-events: none; }
+.measure-cam .cam-bottom label.btn { cursor: pointer; }
+/* 可列印的校正標記（比例：外框 1、白色 0.7、黑色中心 0.3，與 marker_detect.js 一致） */
+.print-sheet { display: flex; flex-direction: column; align-items: center; gap: 6mm; margin: 24px auto; background: #fff; padding: 10mm 0; border-radius: var(--radius); }
+.marker { background: #000; position: relative; box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; max-width: 100%; aspect-ratio: 1 / 1; }
+.marker-white { position: absolute; inset: 15%; background: #fff; }
+.marker-center { position: absolute; inset: 28.5714%; background: #000; }  /* 0.3 / 0.7 */
+.marker-caption { font-size: 11px; color: #333; text-align: center; }
+.check-line { position: relative; height: 6mm; border-left: 0.4mm solid #000; border-right: 0.4mm solid #000; box-sizing: border-box; }
+.check-line span { position: absolute; left: 0; right: 0; top: 50%; border-top: 0.4mm solid #000; }
+@media print {
+  @page { size: A4; margin: 12mm; }
+  body { background: #fff !important; }
+  .topbar, .tabbar, #toast, #modal-root, .no-print { display: none !important; }
+  .view, .marker-page { padding: 0 !important; margin: 0 !important; max-width: none !important; }
+  .print-sheet { margin: 0; padding: 0; }
+  .marker { max-width: none; }
+}
+.mphotos { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.mphoto { max-width: 100%; width: 300px; height: auto; border-radius: 6px; background: var(--bg-deep); }

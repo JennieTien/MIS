@@ -137,8 +137,9 @@ def publish_missing(item: Item) -> list[str]:
         missing.append("售價")
     if not item.usage_period:
         missing.append("使用時間")
-    if not (item.length_cm and item.width_cm and item.height_cm):
-        missing.append("商品尺寸（長、寬、高）")
+    if not (item.measurement_method and item.measurement_status == "completed"
+            and item.length_cm and item.width_cm and item.height_cm):
+        missing.append("商品尺寸（選擇手動輸入或手機 AR 測量，並完成長、寬、高）")
     if item.seller_condition is None:
         missing.append("外觀狀況")
     if not item.function_status:
