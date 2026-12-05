@@ -2,7 +2,7 @@
 
 對照專案規格書檢查專案後的紀錄：專案架構、資料庫設計、目前進度與開發順序。
 
-- **最後更新**：2026-12-05（新增：商品尺寸手動輸入／手機 AR 測量二選一，待確認）
+- **最後更新**：2026-12-05（新增：跨平台網頁測距（參考物拍照測量），第 6 階段 QA 與文件，待實機確認）
 - **團隊已決定**：保留現有技術架構、維持現在的藍灰配色、首頁直接打開市集（不另做介紹頁）
 
 **狀態標示**
@@ -54,7 +54,8 @@ MIS/
 │     ├─ ai_vision.py         商品辨識、外觀評級、照片品質（Demo / Claude）
 │     ├─ ai_copywriter.py     商品描述（Demo 範本 / Claude）
 │     ├─ ai_status.py         AI 服務狀態與連線測試（給 Admin）
-│     └─ pricing.py           建議售價（規則估算，非 AI）
+│     ├─ pricing.py           建議售價（規則估算，非 AI）
+│     └─ photo_measure.py     參考物拍照測量：後端重算單應矩陣、誤差估計、拒絕不可靠結果
 ├─ frontend/                  前端（原生 HTML / CSS / JS，不需建置）
 │  ├─ index.html
 │  ├─ css/style.css
@@ -64,13 +65,18 @@ MIS/
 │     ├─ ui.js                共用元件（商品卡、標籤、倒數、對話框）
 │     ├─ ar.js                手機 AR 測量（WebXR hit-test、AR 畫面、錯誤處理）
 │     ├─ measure_math.js      尺寸計算：手動輸入驗證、兩點距離、垂直射線量高、3D 投影
+│     ├─ photo_measure_math.js 參考物拍照測量：單應矩陣、像素→公分、誤差估計（與後端相同公式）
+│     ├─ marker_detect.js     以 OpenCV.js 偵測校正標記／A4、角點精修、即時畫面檢查
+│     ├─ photo_editor.js      照片上拖曳四角與點選兩端（含放大鏡）
+│     ├─ vendor/opencv.js     OpenCV.js 4.10.0（本機提供，不需網路）
 │     ├─ scanner.js           相機掃描 QR（BarcodeDetector／本機 jsQR）
 │     ├─ camera.js            智慧相機：拍攝清單引導、快門／自動拍攝
 │     ├─ camera_quality.js    智慧相機即時畫質檢查（亮度、反光、清晰度、晃動；非 AI）
 │     └─ pages/               market, item, sell, seller, listing（審核狀態／入庫 QR）, review（審核後台）, checkin（倉庫報到機）,
 │                             buyer, reserve, pickup,
 │                             openday（活動頁）, donate（捐贈區）, transactions（交易紀錄）,
-│                             staff, admin, login, me, notifications, landing（首頁＝市集）
+│                             staff, admin, login, me, notifications, landing（首頁＝市集）,
+│                             measure（手機測量頁）, marker（可列印校正標記）
 ├─ tests/
 │  ├─ conftest.py             測試環境（暫存資料庫、示範帳號）
 │  ├─ test_flows.py           登入、權限、完整交易流程、併發預訂
@@ -79,6 +85,8 @@ MIS/
 │  ├─ test_warehouse_checkin.py  上架必填、入庫 QR、閘門、重複報到、確認交付、同時操作、資料庫限制
 │  ├─ test_dimensions.py      尺寸二選一：手動輸入、AR 結果、失敗、切換、資料庫限制
 │  ├─ test_ar_math.py         AR 幾何計算與手動輸入驗證（以 quickjs 執行前端程式）
+│  ├─ test_photo_measure.py   參考物拍照測量 API：上傳、重算、拒絕、權限、照片存取
+│  ├─ test_photo_measure_math.py 前端與後端測量公式交叉比對、偵測程式（quickjs）
 │  ├─ test_review.py          審核帳號登入與權限、送審／核准／拒絕／補件、私訊、同時核准、庫存狀態分離
 │  ├─ test_qa_regressions.py  QA 發現問題的回歸測試
 │  ├─ test_phase3.py          AI 辨識／評級、描述、建議價、AR 量測紀錄、AI 服務狀態
@@ -88,7 +96,7 @@ MIS/
 ├─ data/                      本機資料庫與上傳照片（不進 git）
 ├─ requirements.txt           Python 套件
 ├─ Dockerfile、docker-compose.yml、.env.example
-├─ qa/                       黑箱 API QA、瀏覽器 UI QA 腳本
+├─ qa/                       黑箱 API QA、瀏覽器 UI QA、合成照片偵測 QA（detect_qa / synth_scene）、測量頁假相機 QA（measure_qa）
 └─ README.md、SMTP_SETUP.md、DEVELOPMENT_PLAN.md、TEST_REPORT.md
 ```
 
@@ -781,6 +789,8 @@ RLS 是給「瀏覽器直接連資料庫」的架構用的（例如 Supabase 前
 
 ### 新功能：商品尺寸手動輸入與手機 AR 測量　✅ 程式完成（2026-12-05），待確認
 
+> 2026-12-05 更新：「使用手機測量」改為獨立的測量頁，加入**參考物拍照測量**（iPhone 也能用），見本節最後「跨平台網頁測距」。
+
 上架第 2 步「尺寸測量」改成先選擇測量方式（二選一），選了才顯示對應的操作畫面。其他上架步驟、審核、倉儲流程不變。
 
 **A. 手動輸入**：長、寬、高三個欄位（cm），附範例「長 60 cm、寬 40 cm、高 30 cm」。空白、文字、0、負數、超過 500 cm 都會在該欄位下方顯示錯誤，三邊都正確才能進下一步。
@@ -833,8 +843,55 @@ RLS 是給「瀏覽器直接連資料庫」的架構用的（例如 Supabase 前
 **請人工確認**：
 1. 電腦上架一件商品到第 2 步：選「手動輸入」→ 輸入 abc、0、-3 看錯誤提示 → 填好後下一步
 2. 選「使用手機測量」：電腦會顯示不支援的提示與「改用手動輸入」
-3. 用 Android 手機（見 README「在手機上測試 AR」）實際量一件商品，與捲尺比對
+3. 用 Android 手機（見 README「在手機上測試測量」）實際量一件商品，與捲尺比對
 4. 商品頁「商品尺寸」顯示長、寬、高與測量方式
+
+#### 跨平台網頁測距（參考物拍照測量）　✅ 程式完成（2026-12-05），待實機確認
+
+純網頁、不需安裝 App；iPhone Safari 與 Android Chrome 都能用。上架第 2 步選「使用手機測量」→「開始測量」進入獨立的測量頁 `#/measure/{id}`。
+
+**流程**
+1. 選參考物：校正標記 10 cm／18 cm（`#/marker` 列印，需 100% 比例）、A4 紙、標準尺寸卡片（8.56 × 5.398 cm）。參考物必須和要量的那一面貼齊、同一平面。
+2. 拍正面（量寬、高）與側面（量長）兩張照片：相機畫面即時顯示「參考物／光線／清晰度／穩定」狀態；也可以從相簿選照片。
+3. 確認參考物四角：校正標記與 A4 由 OpenCV.js 自動偵測（找不到時說明原因，例如太暗、太小、拍太斜）；**卡片不自動偵測**（合成測試誤判率太高），一律手動拖曳四角。拖曳時有放大鏡。
+4. 點選商品兩端：每一邊點兩下，畫面顯示公分數與估計誤差（±）。
+5. 三邊都量完 →「確認並帶回表單」：上傳照片與點位，後端重算後儲存，回到上架第 2 步。
+6. 支援 WebXR AR 的裝置（主要是 Android Chrome）在測量頁另外顯示「使用 AR 測量」。
+
+**計算方式**
+- 由參考物四角與實際尺寸求單應矩陣（homography，DLT），把照片上點選的兩端換算成參考物平面上的公分距離。
+- 估計誤差：參考物四角各抖動 σ（自動偵測 1.0 px、手動 1.5 px）、端點各 2 px，合成標準不確定度後乘以涵蓋因子 k = 2（約 95%）。
+- **不顯示假結果**：估計誤差超過 15%、參考物太小（最短邊 < 60 px）、拍得太斜（對邊長度差 > 3 倍）、兩點太近時拒絕，請使用者重拍或改用手動輸入。
+- 前端（`photo_measure_math.js`）與後端（`services/photo_measure.py`）使用相同公式，pytest 交叉比對。
+
+**後端驗證**：至少 2 張照片（不能只用一張照片推算三邊）；照片數量、尺寸與點位必須相符；每張照片都要用到；後端重算的數值與畫面數值相差超過 max(0.3 cm, 1%) 時拒絕；JPG/PNG/WebP、有大小上限。測量方式記為 `mobile_photo`，原始點位與參考物存在 `ai_analyses`。
+
+**照片隱私**：測量照片存在不公開的資料夾，只能透過 `GET /api/seller/items/{id}/measure-photos/{name}` 由賣家本人、工作人員與 Admin 以登入 token 取得。品管頁會顯示測量照片，並畫出參考物外框（綠）與量測線（紅），方便工作人員比對。
+
+**API**：`POST /api/seller/items/{id}/photo-measurement`（multipart：`payload` JSON + `files`）、`GET /api/seller/items/{id}/measure-photos/{name}`。`measurement_method` 增加 `mobile_photo`（CHECK 與 SQLite／PostgreSQL 升級已處理）；手動 ↔ 手機切換仍會清除尺寸。
+
+**限制（請注意）**
+- 只能量「和參考物同一平面」上的距離；商品是圓弧面、參考物沒貼齊或商品邊緣不清楚時會有誤差。
+- 準確度取決於拍攝距離、角度與點選位置；合成照片測試：校正標記與 A4 的平均誤差 < 1%、最大約 2%（卡片手動對齊最大約 3%）；合成照片沒有鏡頭變形與手震，**真實手機尚未驗證**。
+- 鏡頭變形（廣角邊緣）未校正，建議參考物與商品都放在畫面中央附近。
+- 需要 HTTPS 才能開相機（localhost 除外）。
+
+| 順序 | 工作 | 狀態 |
+|---|---|---|
+| D-7 | 後端：參考物拍照測量 API、重算與誤差、照片私密存取、`mobile_photo` 欄位升級 | ✅ |
+| D-8 | 前端計算（單應矩陣、誤差）與後端交叉比對 | ✅ |
+| D-9 | OpenCV.js 參考物偵測、角點精修、可列印校正標記 | ✅ |
+| D-10 | 測量頁：相機引導、拍攝／重拍、四角調整、點選兩端、結果與錯誤提示 | ✅ |
+| D-11 | 整合：上架第 2 步、品管頁顯示測量照片、AR 移入測量頁 | ✅ |
+| D-12 | QA：合成照片偵測、假相機瀏覽器測試、文件 | ✅ |
+| D-13 | 實機測試（iPhone Safari、Android Chrome） | ⬜ 需要手機（步驟見 README） |
+
+**測試**：pytest 162 項；`qa/detect_qa.py` 122/122（合成照片偵測與量測）；`qa/measure_qa.py` 58/58（假相機瀏覽器測試）；`qa/ui_qa.py` 316/316。詳見 TEST_REPORT.md 第 10 節。
+
+**請人工確認**：
+1. 依 README「在手機上測試測量」用 iPhone 與 Android 各量一件紙箱，與捲尺比對，填寫 TEST_REPORT.md 第 10 節的實機結果表
+2. 試著把參考物拍得很小、很斜、很暗，確認會顯示原因而不是給出數字
+3. 品管頁打開該商品，確認看得到測量照片與量測線
 
 ## 7. 需要外部服務、環境變數或特殊裝置的功能
 
@@ -845,7 +902,8 @@ RLS 是給「瀏覽器直接連資料庫」的架構用的（例如 Supabase 前
 | AI 商品辨識、外觀評級、描述潤飾 | `DX_AI_PROVIDER=claude`、`ANTHROPIC_API_KEY`（依用量計費） | 程式完成、模擬測試通過；**未設定金鑰、未實際連線**，目前使用 Demo。Admin 總覽可查狀態與測試連線 |
 | 市場行情 | 可靠的價格資料來源 | 沒有，因此只用平台內資料與 Admin 參考價 |
 | 智慧相機 | 手機或電腦相機、HTTPS（localhost 除外）；iPhone Safari 與 Android Chrome 都支援 | 未實機驗證；無法開相機時改用一般上傳 |
-| 手機 AR 測量 | 支援 ARCore 的 Android 手機 + Chrome（含 Google Play Services for AR）、HTTPS（或透過 USB 轉接的 localhost） | 未實機驗證；iPhone（含 LiDAR 機型）的瀏覽器不支援 WebXR，會顯示不支援並引導手動輸入 |
+| 手機 AR 測量 | 支援 ARCore 的 Android 手機 + Chrome（含 Google Play Services for AR）、HTTPS（或透過 USB 轉接的 localhost） | 未實機驗證；iPhone（含 LiDAR 機型）的瀏覽器不支援 WebXR，測量頁只提供參考物拍照 |
+| 參考物拍照測量 | 手機相機（iPhone Safari、Android Chrome）、HTTPS（或 localhost）；列印的校正標記（`#/marker`，100% 比例）、A4 紙或標準尺寸卡片 | 合成照片與假相機測試通過；**未實機驗證**。OpenCV.js 由本機提供，不需連外網 |
 | 相機掃描 QR Code | 手機相機、HTTPS；不支援 BarcodeDetector 的瀏覽器需能連到 CDN 下載 jsQR | 未實機驗證；可手動輸入代碼 |
 | 真實金流 | 合法金流商（綠界、藍新、LINE Pay 等）商店帳號 | 未串接。目前為模擬付款與模擬退款紀錄，所有畫面標示「模擬交易」 |
 | 正式資料庫 | `DX_DATABASE_URL` 或 `DATABASE_URL`（PostgreSQL） | 程式已支援並通過測試；雲端免費方案的硬碟常在重新部署時清空，正式上線建議使用 |

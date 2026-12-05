@@ -44,16 +44,42 @@ export DX_REVIEWER_PASSWORD_HASH='pbkdf2_sha256$...'   # 保留單引號
 - 審核員只能使用審核功能（待審清單、核准、拒絕、要求補件、私訊、審核紀錄），不能刊登、預訂、交易或修改系統設定；一般使用者（含 Admin）也不能使用審核 API。
 - 審核紀錄只記錄共用帳號名稱，不代表個別操作人員。
 
-### 在手機上測試 AR 測量
+### 在手機上測試測量（iPhone／Android）
 
-手機 AR 測量只能在**支援 ARCore 的 Android 手機 + Chrome** 使用，而且網頁必須是 HTTPS（或 `localhost`）。iPhone（含 LiDAR 機型）的瀏覽器不支援 WebXR，會顯示「不支援」並引導改用手動輸入。
+上架第 2 步選「使用手機測量」→「開始測量」會進入測量頁，有兩種方式：
 
-本機測試最簡單的方式是用 USB 把手機的 `localhost` 轉到電腦：
+| 方式 | iPhone Safari | Android Chrome |
+|---|---|---|
+| 參考物拍照（校正標記／A4／卡片） | ✅ | ✅ |
+| AR 測量（WebXR） | ❌ iOS 瀏覽器不支援 WebXR（LiDAR 機型也一樣） | ✅ 需支援 ARCore 的手機 |
+
+手機開相機需要 **HTTPS**（或 `localhost`）。最簡單的方式是用 GitHub Codespaces 取得 HTTPS 網址，iPhone 與 Android 都能用：
+
+1. GitHub 專案頁 → Code → Codespaces → Create codespace on main
+2. 在 Codespace 的終端機執行：
+   ```bash
+   pip install -r requirements.txt
+   python -m uvicorn backend.main:app --host 0.0.0.0 --port 8000
+   ```
+   預設是開發模式（`DX_DEV_MODE=1`），登入驗證碼會直接顯示在畫面上，不需要設定 SMTP。
+3. 下方「連接埠（Ports）」分頁找到 8000，複製 `https://…-8000.app.github.dev` 網址，用手機打開
+   - 連接埠預設是 Private：手機瀏覽器需要先登入同一個 GitHub 帳號
+   - 也可以改成 Public（右鍵 → Port Visibility → Public），手機就不用登入 GitHub；但開發模式下**任何拿到網址的人都能登入任何帳號**，測完請改回 Private 或停止 Codespace
+4. 用 `seller.demo@g.nccu.edu.tw` 登入，先建立一件草稿商品
+5. 準備參考物：電腦打開 `#/marker` 列印校正標記，**列印比例選 100%（實際大小）**，印好後用尺量紙上的檢查線，必須是 10 cm；或使用 A4 紙、標準尺寸卡片（信用卡大小）
+6. 測量（拿一個紙箱，先用捲尺量好長寬高）：
+   - 把參考物貼在紙箱正面，拍正面量寬、高；再把參考物貼在側面，拍側面量長
+   - 確認參考物四角（可拖曳，有放大鏡）→ 點選紙箱兩端 → 三邊量完按「確認並帶回表單」
+   - Android Chrome 另外試「使用 AR 測量」
+7. 與捲尺的數值比對，結果填在 TEST_REPORT.md 第 10 節的實機結果表
+8. 也請試試失敗情況：參考物拍得很小、很斜、很暗、拒絕相機權限，畫面應顯示原因並可改用手動輸入，不會給出數字
+
+**Android 也可以用 USB 轉接 localhost**（不需要 Codespaces）：
 
 1. 手機：設定 → 關於手機 → 連點「版本號碼」7 次開啟開發人員選項 → 開啟「USB 偵錯」
 2. 用 USB 線接電腦，手機上允許偵錯
-3. 電腦開 Chrome 輸入 `chrome://inspect`（Edge 用 `edge://inspect`）→ Port forwarding → 新增 `8001` → `localhost:8001`，勾選 Enable
-4. 手機 Chrome 打開 `http://localhost:8001`
+3. 電腦開 Chrome 輸入 `chrome://inspect`（Edge 用 `edge://inspect`）→ Port forwarding → 新增 `8000` → `localhost:8000`，勾選 Enable
+4. 手機 Chrome 打開 `http://localhost:8000`
 
 ## 環境變數
 
@@ -107,7 +133,10 @@ Stored ─(品管未通過)→ Rejected → Donation；任何進行中狀態 →
 
 - **AI 品管（`backend/services/ai_vision.py`）**：預設的 `DemoVisionProvider` **不是 AI**，只做真實計算的照片品質檢查（解析度、亮度、清晰度），回傳時帶 `is_demo=true`，前端會標示「Demo・非 AI 判讀」；它不產生任何瑕疵或新舊程度判斷。`ClaudeVisionProvider` 只就外觀提出建議，賣家可以修改。任何 provider 都**不會**從照片判定電器功能（`function_claim` 固定為 `not_assessed`）。
 - **文案（`ai_copywriter.py`）**：預設的範本只組合賣家點選的事實；Claude 版本被限制只能使用同一份事實清單。生成後一律需要賣家確認才能送出。
-- **AR 測量（`frontend/js/ar.js`）**：使用 WebXR hit-test（Android Chrome + ARCore、HTTPS）。不支援的裝置會改用手動測量，或留空由 Staff 實測。系統不會產生虛構數值，尺寸來源會標示為 AR / 手動 / 工作人員實測。
+- **手機測量**：
+  - AR（`frontend/js/ar.js`）使用 WebXR hit-test（Android Chrome + ARCore、HTTPS），由使用者點選端點，不會自動辨識物體尺寸。
+  - 參考物拍照（`frontend/js/pages/measure.js`）以 OpenCV.js 偵測參考物（不是 AI），使用者確認四角、點選兩端後以單應矩陣換算；畫面顯示估計誤差（k = 2），誤差超過 15% 或參考物太小、太斜時拒絕並說明原因，不給數字。後端用上傳的照片與點位重算一次。
+  - 都不能用時可以手動輸入，或留空由 Staff 實測。尺寸來源標示為手動 / 手機 AR / 參考物拍照 / 工作人員實測。
 - **金流**：只寫入 `mock_payments`（狀態 `mock_recorded`），所有介面都標示「模擬紀錄，未實際付款或撥款」。
 
 ## 測試

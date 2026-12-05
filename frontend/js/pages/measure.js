@@ -320,7 +320,9 @@ export async function render(view, { id }) {
         }
         drawLive();
         const issue = a.hints[0];
-        msg(refState === "found" && !issue ? "參考物與畫面都合格，可以拍攝" : [issue, refMsg].filter(Boolean).join("；"));
+        // 畫質與參考物辨識都說「太暗」時只顯示一次
+        const ref = issue?.startsWith("太暗") && refMsg.includes("太暗") ? "" : refMsg;
+        msg(refState === "found" && !issue ? "參考物與畫面都合格，可以拍攝" : [issue, ref].filter(Boolean).join("；"));
       } finally { busy = false; }
     };
     timer = setInterval(tick, LIVE_MS);

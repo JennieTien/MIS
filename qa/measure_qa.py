@@ -353,6 +353,66 @@ with sync_playwright() as p:
     page.context.close()
     br.close()
 
+    # =============== 其他參考物與拍攝條件（假相機） ===============
+    section("其他參考物與拍攝條件（假相機）")
+
+    def camera_case(name, ref, img, info, true_w, expect_found=True):
+        """假相機播放 img：選參考物 → 即時預覽 → 拍照 → 辨識 → 量寬，回傳測量頁物件以便追加檢查。"""
+        y4m = SHOTS / f"_{name}.y4m"
+        write_y4m(img, y4m)
+        br = launch(y4m)
+        page, errs = open_page(br, seller, f"measure/{new_item()}")
+        page.click(f"[data-ref={ref}]")
+        page.click("[data-shoot=front]")
+        page.wait_for_selector(".measure-cam video")
+        t0, msg = time.time(), ""
+        while time.time() - t0 < 30:
+            msg = page.locator("#mc-msg").inner_text()
+            if ("偵測到參考物" in msg or "可以拍攝" in msg) if expect_found else ("太暗" in msg):
+                break
+            page.wait_for_timeout(300)
+        page.screenshot(path=str(SHOTS / f"m9_{name}_camera.png"))
+        live_msg = msg
+        page.click("#mc-shot")
+        page.wait_for_selector("#c-editor .pe-canvas")
+        page.wait_for_function("!document.querySelector('#c-status').textContent.includes('辨識參考物中')", timeout=30000)
+        status = page.locator("#c-status").inner_text()
+        result = (None, None)
+        if expect_found and "已自動找到參考物" in status:
+            page.click("#c-ok")
+            page.wait_for_selector("#p-editor .pe-canvas")
+            w = info["size"][0]
+            click_photo(page, "#p-editor .pe-canvas", info["box"]["left_mid"], w)
+            click_photo(page, "#p-editor .pe-canvas", info["box"]["right_mid"], w)
+            result = value_of(result_text(page))
+            page.screenshot(path=str(SHOTS / f"m9_{name}_points.png"), full_page=True)
+        return br, page, errs, live_msg, status, result
+
+    # A4 白紙（放在箱子正面）
+    img, info = scene_photo(box_w=80, box_h=55, ref="a4", ref_at=(4, 28), yaw=10, pitch=5, size=(1280, 720), seed=7)
+    br, page, errs, live, status, (cm, err) = camera_case("a4", "a4", img, info, 80)
+    check("A4：即時預覽偵測到 A4 紙", "偵測到參考物" in live or "可以拍攝" in live, live)
+    check("A4：拍照後自動找到 A4 紙", "已自動找到參考物" in status, status)
+    check("A4：量寬的實際誤差在估計誤差內", cm is not None and abs(cm - 80) <= max(err, 0.3), f"{cm} ±{err}（實際 80）")
+    check("A4 流程沒有 JavaScript 錯誤", not errs, errs)
+    page.context.close(); br.close()
+
+    # 小標記 10 cm（量小東西）
+    img, info = scene_photo(box_w=30, box_h=22, ref="marker10", ref_at=(2, 10.5), yaw=-12, pitch=8, size=(1280, 720), seed=8)
+    br, page, errs, live, status, (cm, err) = camera_case("marker10", "marker10", img, info, 30)
+    check("小標記 10 cm：拍照後自動找到", "已自動找到參考物" in status, status)
+    check("小標記 10 cm：量寬的實際誤差在估計誤差內", cm is not None and abs(cm - 30) <= max(err, 0.3), f"{cm} ±{err}（實際 30）")
+    page.context.close(); br.close()
+
+    # 光線不足：畫面太暗時提示，且不會自動給出參考物位置
+    from PIL import ImageEnhance
+    img, info = scene_photo(box_w=60, box_h=45, ref="marker18", ref_at=(3, 24), yaw=12, pitch=6, size=(1280, 720), seed=9)
+    dark = ImageEnhance.Brightness(img).enhance(0.1)
+    br, page, errs, live, status, _ = camera_case("dark", "marker18", dark, info, 60, expect_found=False)
+    check("太暗：即時預覽提示光線不足", "太暗" in live, live)
+    check("太暗：拍照後不自動給位置，說明原因並可手動對準", "沒有自動找到參考物" in status and "太暗" in status, status)
+    page.context.close(); br.close()
+
     # =============== 錯誤情況與權限 ===============
     section("錯誤情況與權限")
     br = launch(None, fake_ui=False)
