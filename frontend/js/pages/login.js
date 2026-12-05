@@ -17,7 +17,8 @@ export async function render(view) {
             <input id="em" class="input" type="email" inputmode="email" autocomplete="email" placeholder="學號@g.nccu.edu.tw" value="${esc(email)}" required></div>
           <button class="btn block lg" type="submit">寄送驗證碼</button>
         </form>
-      </div>`;
+      </div>
+      <p class="center tiny muted" style="margin-top:14px">商品審核人員請由 <a href="#/review/login">審核後台登入</a></p>`;
     view.querySelector("#f1").addEventListener("submit", (e) => {
       e.preventDefault();
       email = view.querySelector("#em").value.trim();

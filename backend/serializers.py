@@ -4,10 +4,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .auth import has_role
-from .models import (AIAnalysis, DropoffAppointment, Inspection, Item, OpenDaySlot, Reservation, ResStatus, StorageSlot, User)
+from .models import AIAnalysis, Inspection, Item, OpenDaySlot, Reservation, ResStatus, StorageSlot, User
 from .services import payments, qr
 from .settings_store import get_setting
-from .state_machine import STATUS_LABELS
+from .state_machine import STATUS_LABELS, STOCK_LABELS, stock_state
 
 
 def dt(v):
@@ -39,8 +39,19 @@ def function_test_label(item: Item) -> str:
     return item.function_test or "not_tested"
 
 
+def _stock(db: Session, item: Item) -> str:
+    # 常見狀態直接對應，避免清單頁大量查詢；只有 Reserved 需要查庫存紀錄
+    simple = {"listed": "not_received", "stored": "stored_pending_qc", "available": "in_stock"}
+    if item.status in simple:
+        return simple[item.status]
+    if item.status == "reserved":
+        return stock_state(db, item)
+    return "none"
+
+
 def item_out(db: Session, item: Item, viewer: User | None = None, detail: bool = False) -> dict:
     full = can_see_full_location(db, item, viewer)
+    stock = _stock(db, item)
     photos = [{"id": p.id, "url": photo_url(p.path), "kind": p.kind} for p in item.photos]
     d = {
         "id": item.id, "title": item.title, "listing_type": item.listing_type, "price": item.price,
@@ -52,9 +63,11 @@ def item_out(db: Session, item: Item, viewer: User | None = None, detail: bool =
         "cover": next((p["url"] for p in photos if p["kind"] == "photo"), None),
         "location": slot_out(item.storage_slot, full),
         "is_owner": bool(viewer and viewer.id == item.seller_id),
-        "created_at": dt(item.created_at), "stored_at": dt(item.stored_at),
+        # 庫存狀態與商品狀態分開：審核通過（listed）可以預訂，但不代表已入庫
+        "stock_state": stock, "stock_label": STOCK_LABELS.get(stock, ""),
+        "created_at": dt(item.created_at), "listed_at": dt(item.listed_at), "stored_at": dt(item.stored_at),
     }
-    if viewer and has_role(viewer, "staff") and item.status == "pending_inspection":
+    if viewer and has_role(viewer, "staff") and item.status in ("listed", "stored"):
         d["ai_reference"] = ai_reference(db, item)
     if detail:
         d.update({
@@ -63,7 +76,6 @@ def item_out(db: Session, item: Item, viewer: User | None = None, detail: bool =
             "description_confirmed": item.description_confirmed,
             "usage_period": item.usage_period, "has_manual": item.has_manual, "accessories": item.accessories,
             "function_status": item.function_status, "defects_note": item.defects_note,
-            "planned_location": slot_out(item.planned_slot, full),
         })
         ins = db.scalar(select(Inspection).where(Inspection.item_id == item.id).order_by(Inspection.id.desc()))
         if ins and (full or ins.result == "pass"):
@@ -95,25 +107,11 @@ def inspection_out(ins: Inspection, include_notes: bool = True) -> dict:
             "staff": ins.staff.name if include_notes and ins.staff else None, "created_at": dt(ins.created_at)}
 
 
-def dropoff_slot_out(s) -> dict:
-    return {"id": s.id, "dorm_area": s.dorm_area, "date": s.date.isoformat(), "start": s.start_time,
-            "end": s.end_time, "capacity": s.capacity, "location": s.location}
-
-
 def openday_slot_out(s: OpenDaySlot | None) -> dict | None:
     if not s:
         return None
     return {"id": s.id, "date": s.date.isoformat(), "start": s.start_time, "end": s.end_time,
             "capacity": s.capacity, "location": s.location}
-
-
-def appointment_out(db: Session, a: DropoffAppointment | None, with_qr: bool = True) -> dict | None:
-    if not a:
-        return None
-    d = {"id": a.id, "status": a.status, "slot": dropoff_slot_out(a.slot), "checked_in_at": dt(a.checked_in_at)}
-    if with_qr:
-        d["qr"] = qr.out(qr.active_for(db, "dropoff", a.id), a.item_id)
-    return d
 
 
 RES_LABELS = {"active": "待取貨", "handed_over": "已交付・待確認收貨", "completed": "已完成",

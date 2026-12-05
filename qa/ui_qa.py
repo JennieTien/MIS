@@ -13,6 +13,7 @@
 import argparse
 import io
 import json
+import os
 import re
 import sys
 import time
@@ -27,12 +28,30 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--base", required=True)
 ap.add_argument("--out", required=True)
 ap.add_argument("--shots", required=True)
+ap.add_argument("--reviewer-user", default=os.environ.get("DX_QA_REVIEWER_USER", "reviewer"))
+ap.add_argument("--reviewer-pass", default=os.environ.get("DX_QA_REVIEWER_PASS", ""))
 args = ap.parse_args()
 B = args.base.rstrip("/")
 SHOTS = Path(args.shots)
 SHOTS.mkdir(parents=True, exist_ok=True)
 STAMP = str(int(time.time()))[-6:]
 api = httpx.Client(base_url=B, timeout=60)
+
+# 商品審核員：帳密由執行者提供（--reviewer-pass 或環境變數 DX_QA_REVIEWER_PASS），不寫在程式碼中
+_RV = {}
+
+
+def reviewer():
+    if "c" not in _RV:
+        if not args.reviewer_pass:
+            raise SystemExit("請提供審核帳號密碼：--reviewer-pass 或環境變數 DX_QA_REVIEWER_PASS")
+        rc = httpx.Client(base_url=B, timeout=60, headers={"X-Requested-With": "XMLHttpRequest"})
+        r = rc.post("/api/reviewer/login", json={"username": args.reviewer_user, "password": args.reviewer_pass})
+        if r.status_code != 200:
+            raise SystemExit(f"審核帳號登入失敗：HTTP {r.status_code} {r.text[:120]}")
+        _RV["c"] = rc
+    return _RV["c"]
+
 RESULTS = []
 SECTION = [""]
 
@@ -82,47 +101,56 @@ im.save(buf, "JPEG")
 PHOTO = buf.getvalue()
 prefix = f"U{STAMP[-5:]}"
 j(api.post("/api/admin/storage-slots", headers=H(T["admin"]), json={"zone": "山上", "prefix": prefix, "area": "UI 測試區", "count": 30}))
-DROP = j(api.post("/api/admin/dropoff-slots", headers=H(T["admin"]), json={
-    "dorm_area": "山上", "date": "2030-06-25", "start_time": "12:00", "end_time": "13:00", "capacity": 100}))
 PICK = j(api.post("/api/admin/openday-slots", headers=H(T["admin"]), json={
     "date": "2030-09-12", "start_time": "10:00", "end_time": "12:00", "capacity": 100, "location": "UI 測試地點"}))
 
 
-def available(title, donate=False, price=520):
+def free_slot():
+    return next(s for s in j(api.get("/api/staff/storage-slots?zone=山上", headers=H(T["staff"])))
+                if s["code"].startswith(prefix) and not s["item_id"])
+
+
+def listed(title, donate=False, price=520):
+    """以 API 建立並 Publish Listing，回傳 (商品 ID, 入庫 QR 內容)。"""
     S = H(T["seller"])
     iid = j(api.post("/api/seller/items", headers=S, json={"listing_type": "donate" if donate else "sell"}))["id"]
     j(api.patch(f"/api/seller/items/{iid}", headers=S, json={
         "title": f"{title} {STAMP}", "category_id": cats["fan"], "price": 0 if donate else price, "seller_condition": 4,
-        "usage_period": "1to2", "has_manual": True, "accessories": "full", "function_status": "normal"}))
+        "usage_period": "1to2", "has_manual": True, "accessories": "full", "function_status": "normal",
+        "length_cm": 40, "width_cm": 30, "height_cm": 90}))
     j(api.post(f"/api/seller/items/{iid}/photos", headers=S, files={"file": ("p.jpg", PHOTO, "image/jpeg")}, data={"kind": "photo"}))
     j(api.post(f"/api/seller/items/{iid}/ai/describe", headers=S))
     j(api.patch(f"/api/seller/items/{iid}", headers=S, json={"description_confirmed": True}))
     j(api.post(f"/api/seller/items/{iid}/submit", headers=S))
-    a = j(api.post("/api/seller/appointments", headers=S, json={"item_id": iid, "slot_id": DROP["id"]}))["appointment"]
-    j(api.post(f"/api/staff/dropoffs/{a['id']}/check-in", headers=H(T["staff"]), json={"code": a["qr"]["code"]}))
-    slot = next(s for s in j(api.get("/api/staff/storage-slots?zone=山上", headers=H(T["staff"])))
-                if s["code"].startswith(prefix) and not s["item_id"] and not s["planned_item_id"])
+    j(reviewer().post(f"/api/reviewer/items/{iid}/approve", json={}))
+    return iid, j(api.get(f"/api/seller/items/{iid}/checkin", headers=S))["qr"]["code"]
+
+
+def available(title, donate=False, price=520):
+    iid, code = listed(title, donate, price)
+    rec = j(api.post("/api/warehouse/scan", headers=H(T["staff"]), json={"code": code}))["record"]
+    j(api.post(f"/api/warehouse/checkins/{rec['id']}/confirm", headers=H(T["staff"]), json={"storage_slot_id": free_slot()["id"]}))
     j(api.post(f"/api/staff/items/{iid}/inspection", headers=H(T["staff"]), json={
-        "length_cm": 40, "width_cm": 30, "height_cm": 90, "function_test": "passed", "grade": "B", "result": "pass",
-        "storage_slot_id": slot["id"]}))
+        "length_cm": 40, "width_cm": 30, "height_cm": 90, "function_test": "passed", "grade": "B", "result": "pass"}))
     return iid
 
 
 ITEM_VIEW = available("UI 瀏覽電扇")
 ITEM_FLOW = available("UI 流程電扇")
 ITEM_CANCEL = available("UI 取消測試")
+ITEM_LISTED, _ = listed("UI 已上架未入庫")
 RES_VIEW = j(api.post("/api/buyer/reservations", headers=H(T["buyer"]), json={"item_id": ITEM_VIEW}))
 draft_id = j(api.post("/api/seller/items", headers=H(T["seller"]), json={"listing_type": "sell"}))["id"]
 
 PAGES = {
     "anon": ["market", f"item/{ITEM_VIEW}", "openday", "donate", "login"],
     "buyer": ["market", "buyer", f"pickup/{RES_VIEW['id']}", f"reserve/{ITEM_CANCEL}", "me", "transactions", "notifications"],
-    "seller": ["seller", "sell", f"sell/{draft_id}", "me", "transactions"],
-    "staff": ["staff"],
+    "seller": ["seller", "sell", f"sell/{draft_id}", f"listing/{ITEM_LISTED}", f"listing/{ITEM_LISTED}?new=1", "me", "transactions"],
+    "staff": ["staff", "checkin"],
     "admin": ["admin"],
 }
-STAFF_TABS = ["scan", "dropoff", "inventory", "slots", "pickup", "walkin"]
-ADMIN_TABS = ["overview", "dates", "openday", "dropoff", "slots", "cats", "items", "orders", "users", "insp", "notify", "pay", "audit"]
+STAFF_TABS = ["scan", "checkin", "inspect", "inventory", "slots", "gate", "pickup", "walkin"]
+ADMIN_TABS = ["overview", "dates", "openday", "warehouse", "slots", "cats", "items", "orders", "users", "insp", "notify", "pay", "audit"]
 DENIED = [("buyeronly", "staff", "沒有權限"), ("buyeronly", "admin", "沒有權限"), ("buyeronly", "sell", "沒有權限"),
           ("staffonly", "admin", "沒有權限"), ("staffonly", "buyer", "沒有權限"), ("seller", "staff", "沒有權限"),
           ("anon", "me", "#/login"), ("anon", "buyer", "#/login"), ("anon", "staff", "#/login"), ("anon", "admin", "#/login"),
@@ -186,9 +214,11 @@ with sync_playwright() as p:
             ctx, page, errs = new_page(browser, vp, role)
             for pth in pages:
                 page.goto(f"{B}/#/{pth}")
-                inspect_page(page, errs, f"[{vp}] {role}：#/{pth}", f"{vp}_{role}_{pth.replace('/', '-')}")
+                inspect_page(page, errs, f"[{vp}] {role}：#/{pth}", f"{vp}_{role}_{pth.replace('/', '-').replace('?', '_').replace('=', '')}")
             if role in ("staff", "admin"):
                 tabs = STAFF_TABS if role == "staff" else ADMIN_TABS
+                page.goto(f"{B}/#/{role}")
+                settle(page)
                 for t in tabs:
                     page.click(f"[data-tab='{t}']")
                     inspect_page(page, errs, f"[{vp}] {role}：{'Staff' if role == 'staff' else 'Admin'} 分頁「{t}」", f"{vp}_{role}_tab_{t}")
@@ -321,11 +351,11 @@ with sync_playwright() as p:
         inspect_page(page, errs, f"[{vp}] 交易紀錄頁正常", f"{vp}_flow_transactions")
         ctx.close()
 
-    # 3-7 賣家以介面刊登商品並預約入庫（電腦版與手機版）
+    # 3-7 賣家以介面送審（Submit for Review）→ 審核員介面核准 → 入庫 QR → 報到機掃描 → 工作人員確認交付（電腦版與手機版）
     photo_path = SHOTS / "_upload_photo.jpg"
     photo_path.write_bytes(PHOTO)
     for vp in VIEWPORTS:
-        section(f"3. 實際操作流程：賣家刊登商品（{'電腦版' if vp == 'desktop' else '手機版'}）")
+        section(f"3. 實際操作流程：賣家上架與 QR 入庫報到（{'電腦版' if vp == 'desktop' else '手機版'}）")
         ctx, page, errs = new_page(browser, vp, "seller")
         page.goto(f"{B}/#/sell")
         settle(page)
@@ -348,35 +378,210 @@ with sync_playwright() as p:
         page.click("#next")
         settle(page)
         check(f"[{vp}] Step 1 完成進入尺寸測量", "Step 2 / 4", "STEP 2 / 4" in page.inner_text("#view").upper(), "STEP 2 / 4" in page.inner_text("#view").upper())
+        page.click("#next")
+        settle(page, 400)
+        check(f"[{vp}] 尺寸未填不能進下一步（必填）", "仍在 Step 2", "STEP 2 / 4" in page.inner_text("#view").upper(), "STEP 2 / 4" in page.inner_text("#view").upper())
         for k, v in (("length", "35"), ("width", "30"), ("height", "95")):
             page.fill(f"#d-{k}", v)
         page.click("#next")
         settle(page)
-        for q, v in (("usage_period", "1to2"), ("has_manual", "true"), ("accessories", "full"), ("function_status", "normal")):
+        for q, v in (("usage_period", "1to2"), ("has_manual", "true"), ("accessories", "full")):
             page.click(f"[data-q='{q}'] [data-v='{v}']")
         page.fill("#price", "480")
         page.click("#next")
+        settle(page, 400)
+        check(f"[{vp}] 未選功能測試狀態不能進下一步（必填）", "仍在 Step 3", "STEP 3 / 4" in page.inner_text("#view").upper(), "STEP 3 / 4" in page.inner_text("#view").upper())
+        page.click("[data-q='function_status'] [data-v='normal']")
+        page.click("#next")
         settle(page)
         page.wait_for_function("document.querySelector('#desc') && document.querySelector('#desc').value.trim().length > 0", timeout=15000)
+        btn = page.inner_text("#next")
+        check(f"[{vp}] 最後一步按鈕為 Submit for Review", "Submit for Review", btn, "Submit for Review" in btn)
+        check(f"[{vp}] 不再要求預約入庫時段", "頁面沒有「預約」入庫字樣", "有" if "預約入庫" in page.inner_text("#view") else "沒有",
+              "預約入庫" not in page.inner_text("#view"))
         page.click("#next")
         settle(page, 400)
-        check(f"[{vp}] 未勾選確認描述不能送出", "仍在 Step 4", "STEP 4 / 4" in page.inner_text("#view").upper(), "STEP 4 / 4" in page.inner_text("#view").upper())
+        check(f"[{vp}] 未勾選確認描述不能送審", "仍在 Step 4", "STEP 4 / 4" in page.inner_text("#view").upper(), "STEP 4 / 4" in page.inner_text("#view").upper())
         page.check("#ok")
+        page.fill("#note", "UI 測試：電源線完整")
         page.click("#next")
         settle(page)
         it = j(api.get(f"/api/items/{sid}", headers=H(T["seller"])))
-        got = (it["status"], it["title"], it["price"], len(it["photos"]), it.get("brand"), it["dims"].get("length"), it["dims"].get("height"))
-        want = ("pending_inspection", title, 480, 1, "UI牌", 35, 95)
-        check(f"[{vp}] 介面刊登送出：所有欄位正確寫入資料庫", str(want), str(got), got == want)
-        check(f"[{vp}] 送出後導向入庫預約頁", f"#/storage/{sid}", page.url.split("#")[-1], page.url.endswith(f"#/storage/{sid}"))
-        page.click(f"[data-slot='{DROP['id']}']")
-        page.click("#book")
+        got = (it["status"], it["title"], it["price"], len(it["photos"]), it.get("brand"), it["dims"].get("length"), it["dims"].get("height"),
+               it.get("function_status"))
+        want = ("pending_review", title, 480, 1, "UI牌", 35, 95, "normal")
+        check(f"[{vp}] Submit for Review：狀態 Pending Review、所有欄位正確寫入資料庫", str(want), str(got), got == want)
+        check(f"[{vp}] 送審後導向成功頁", f"#/listing/{sid}?new=1", page.url.split("#")[-1], page.url.endswith(f"#/listing/{sid}?new=1"))
+        txt = page.inner_text("#view")
+        check(f"[{vp}] 送審成功頁：顯示已送出審核與 Listing ID，沒有入庫 QR", "已送出審核、Listing ID、沒有 QR 圖",
+              f"{'已送出審核' in txt}/{f'#{sid}' in txt}/QR {page.locator('#qr-img').count()}",
+              "已送出審核" in txt and f"#{sid}" in txt and page.locator("#qr-img").count() == 0)
+        inspect_page(page, errs, f"[{vp}] 送審成功頁正常", f"{vp}_flow_submitted")
+        public = [x["id"] for x in j(api.get("/api/items?status=listed,stored,available,reserved"))]
+        check(f"[{vp}] 送審中的商品不在 Marketplace", "不在清單中", "在" if sid in public else "不在", sid not in public)
+        page.goto(f"{B}/#/seller")
         settle(page)
-        appts = [x for x in j(api.get("/api/seller/items", headers=H(T["seller"]))) if x["id"] == sid]
-        ap_ = appts[0]["appointment"] if appts else None
-        check(f"[{vp}] 介面預約入庫時段", "appointment booked、有入庫 QR", ap_ and ap_["status"],
-              bool(ap_) and ap_["status"] == "booked" and bool(ap_.get("qr")))
-        inspect_page(page, errs, f"[{vp}] 入庫預約頁正常", f"{vp}_flow_storage")
+        stxt = page.inner_text("#view")
+        check(f"[{vp}] 賣家中心顯示 My Review Status 與「等待審核」", "含 My Review Status、等待審核", stxt[:0] or ("有" if "My Review Status" in stxt and "等待審核" in stxt else "沒有"),
+              "My Review Status" in stxt and "等待審核" in stxt)
+        inspect_page(page, errs, f"[{vp}] 賣家中心（審核狀態）正常", f"{vp}_seller_review_status")
+        ctx.close()
+
+        # 審核員：以獨立的審核帳號從介面登入 → Dashboard → 審核詳細頁 → 私訊 → Approve
+        ctx, page, errs = new_page(browser, vp, "anon")
+        page.goto(f"{B}/#/review/overview")
+        settle(page)
+        check(f"[{vp}] 未登入審核帳號會被導向審核登入頁", "#/review/login", page.url.split("#")[-1], page.url.endswith("#/review/login"))
+        page.fill("#ru", args.reviewer_user)
+        page.fill("#rp", "wrong-password-for-ui-test")
+        page.click("#rf button[type=submit]")
+        settle(page)
+        check(f"[{vp}] 審核密碼錯誤無法登入", "仍在登入頁", page.url.split("#")[-1], page.url.endswith("#/review/login"))
+        page.fill("#rp", args.reviewer_pass)
+        page.click("#rf button[type=submit]")
+        settle(page)
+        errs.clear()  # 未登入時的 401 與刻意輸入錯誤密碼屬預期
+        otxt = page.inner_text("#view")
+        check(f"[{vp}] 登入後進入 Reviewer Dashboard Overview", "#/review/overview、含 Pending Reviews",
+              page.url.split("#")[-1], page.url.endswith("#/review/overview") and "Pending Reviews" in otxt)
+        tabtxt = page.inner_text("#tabbar") + page.inner_text("#topnav")
+        check(f"[{vp}] 審核後台導覽沒有上架、預訂等買賣功能", "沒有「上架」「預訂」", tabtxt.replace("\n", " ")[:80],
+              "上架" not in tabtxt and "預訂" not in tabtxt and "Upload" not in tabtxt)
+        inspect_page(page, errs, f"[{vp}] Reviewer Overview 正常", f"{vp}_review_overview")
+        page.goto(f"{B}/#/review/pending")
+        settle(page)
+        check(f"[{vp}] Pending Reviews 列出剛送審的申請", "含商品名稱與賣家", "有" if title in page.inner_text("#view") else "沒有",
+              title in page.inner_text("#view"))
+        inspect_page(page, errs, f"[{vp}] Pending Reviews 正常", f"{vp}_review_pending")
+        page.goto(f"{B}/#/review/item/{sid}")
+        settle(page)
+        dtxt = page.inner_text("#view")
+        need = ("1–2 年", "35×30×95 cm", "UI 測試：電源線完整", "AI 商品辨識", "歷史修改紀錄", "與賣家的私訊")
+        check(f"[{vp}] 審核詳細頁顯示照片、尺寸、使用時間、賣家補充說明、AI 分析、歷史與私訊", "全部顯示",
+              ",".join(k for k in need if k not in dtxt) or "全部顯示",
+              all(k in dtxt for k in need) and page.locator(".photo-grid img").count() == 1)
+        inspect_page(page, errs, f"[{vp}] 審核詳細頁正常", f"{vp}_review_detail")
+        page.fill("#mb", "請確認三段風速都正常")
+        page.click("#mf button[type=submit]")
+        settle(page)
+        check(f"[{vp}] 審核員從審核頁傳送私訊", "訊息出現在對話中", "有" if "請確認三段風速都正常" in page.inner_text("#thread") else "沒有",
+              "請確認三段風速都正常" in page.inner_text("#thread"))
+        page.click("#a-reject")
+        settle(page, 300)
+        page.click("#go")
+        settle(page, 400)
+        check(f"[{vp}] 不同意上架未填原因會被擋下", "仍是 pending_review", j(api.get(f"/api/items/{sid}", headers=H(T["seller"])))["status"],
+              j(api.get(f"/api/items/{sid}", headers=H(T["seller"])))["status"] == "pending_review")
+        page.click("#modal-root [data-close]")
+        settle(page, 300)
+        page.click("#a-approve")
+        settle(page, 300)
+        page.screenshot(path=str(SHOTS / f"{vp}_review_approve_dialog.png"))
+        page.click("#go")
+        settle(page)
+        it = j(api.get(f"/api/items/{sid}", headers=H(T["seller"])))
+        check(f"[{vp}] 介面 Approve：商品變成 Listed（審核通過、尚未入庫）", "listed / not_received", f"{it['status']} / {it['stock_state']}",
+              it["status"] == "listed" and it["stock_state"] == "not_received")
+        check(f"[{vp}] 核准後審核頁不能再次審核", "沒有 Approve 按鈕", page.locator("#a-approve").count(), page.locator("#a-approve").count() == 0)
+        inspect_page(page, errs, f"[{vp}] 核准後審核頁正常", f"{vp}_review_approved")
+        page.goto(f"{B}/#/review/history")
+        settle(page)
+        check(f"[{vp}] Review History 顯示同意上架紀錄與共用帳號", "含「同意上架」與帳號", "有" if "同意上架" in page.inner_text("#view") else "沒有",
+              "同意上架" in page.inner_text("#view") and args.reviewer_user in page.inner_text("#view"))
+        inspect_page(page, errs, f"[{vp}] Review History 正常", f"{vp}_review_history")
+        page.click("#rv-logout")
+        settle(page)
+        check(f"[{vp}] 審核帳號登出", "#/review/login", page.url.split("#")[-1], page.url.endswith("#/review/login"))
+        ctx.close()
+
+        # 一般賣家不能進審核後台（前端導向登入頁，後端 401）
+        ctx, page, errs = new_page(browser, vp, "seller")
+        page.goto(f"{B}/#/review/pending")
+        settle(page)
+        errs.clear()
+        check(f"[{vp}] 一般賣家開啟審核後台網址會被導向審核登入頁", "#/review/login", page.url.split("#")[-1], page.url.endswith("#/review/login"))
+        # 賣家：審核通過後才看到入庫 QR，並看得到審核員訊息、可以回覆
+        page.goto(f"{B}/#/listing/{sid}")
+        settle(page)
+        txt = page.inner_text("#view")
+        img_ok = page.evaluate("(() => { const i = document.querySelector('#qr-img'); return !!i && i.complete && i.naturalWidth > 100; })()")
+        dl = page.get_attribute("#dl", "download")
+        check(f"[{vp}] 審核通過後賣家看到入庫 QR Code 與審核員訊息", "QR 圖片、Listing ID、審核員訊息",
+              f"{img_ok}/{f'#{sid}' in txt}/{'請確認三段風速都正常' in txt}", img_ok and f"#{sid}" in txt and "請確認三段風速都正常" in txt)
+        check(f"[{vp}] QR Code 可下載儲存", "download 屬性為 .png 檔名", dl, bool(dl) and dl.endswith(".png"))
+        page.fill("#mb", "三段風速都正常")
+        page.click("#mf button[type=submit]")
+        settle(page)
+        check(f"[{vp}] 賣家回覆審核員", "訊息出現在對話中", "有" if "三段風速都正常" in page.inner_text("#thread") else "沒有",
+              "三段風速都正常" in page.inner_text("#thread"))
+        inspect_page(page, errs, f"[{vp}] 審核通過後的 QR 頁正常", f"{vp}_flow_listing_success")
+        code = next(x for x in j(api.get("/api/seller/items", headers=H(T["seller"]))) if x["id"] == sid)["qr"]["code"]
+        # 我的上架：點「入庫 QR Code」顯示 QR
+        page.goto(f"{B}/#/seller")
+        settle(page)
+        page.click(f"[data-act='qr'][data-id='{sid}']")
+        settle(page, 400)
+        mtxt = page.inner_text("#modal-root")
+        check(f"[{vp}] 我的上架：點選入庫 QR Code 顯示 QR 與入庫紀錄", "modal 含 QR 圖與「入庫紀錄」",
+              mtxt[:60].replace("\n", " "), "入庫紀錄" in mtxt and page.locator("#modal-root .qr-box img").count() == 1)
+        page.screenshot(path=str(SHOTS / f"{vp}_flow_seller_qr_modal.png"))
+        ctx.close()
+
+        # 倉庫入口報到機（以工作人員帳號登入）：手動輸入 QR 內容
+        ctx, page, errs = new_page(browser, vp, "staff")
+        page.goto(f"{B}/#/checkin")
+        settle(page)
+        check(f"[{vp}] 報到機清楚標示 Mock Gate Demo", "顯示 Mock Gate Demo", "有" if "Mock Gate Demo" in page.inner_text("#view") else "沒有",
+              "Mock Gate Demo" in page.inner_text("#view"))
+        page.fill("#code", "DX1:checkin:" + "Z" * 32)
+        page.click("#mf button[type=submit]")
+        settle(page)
+        check(f"[{vp}] 無效 QR：驗證失敗、閘門未開啟", "gate denied", page.get_attribute("#gate", "class"),
+              "denied" in page.get_attribute("#gate", "class") and "驗證失敗" in page.inner_text("#result"))
+        errs.clear()  # 刻意送出無效 QR 產生的 404 屬預期
+        page.wait_for_timeout(5300)  # 等閘門回到關閉
+        page.fill("#code", code)
+        page.click("#mf button[type=submit]")
+        settle(page)
+        gate_cls, gate_txt = page.get_attribute("#gate", "class"), page.inner_text("#gate-label")
+        check(f"[{vp}] 有效 QR：報到成功、閘門開啟（模擬）", "gate open／閘門已開啟（模擬）", f"{gate_cls}／{gate_txt}",
+              "open" in gate_cls and "模擬" in gate_txt and "報到成功" in page.inner_text("#result"))
+        check(f"[{vp}] 報到後商品仍為 Listed（等待確認交付）", "listed", j(api.get(f"/api/items/{sid}", headers=H(T["seller"])))["status"],
+              j(api.get(f"/api/items/{sid}", headers=H(T["seller"])))["status"] == "listed")
+        page.screenshot(path=str(SHOTS / f"{vp}_flow_checkin_granted.png"))
+        page.wait_for_timeout(5300)
+        page.fill("#code", code)
+        page.click("#mf button[type=submit]")
+        settle(page)
+        check(f"[{vp}] 同一張 QR 再掃一次：拒絕、閘門不開", "denied、已使用", page.inner_text("#result")[:50].replace("\n", " "),
+              "denied" in page.get_attribute("#gate", "class") and "已使用" in page.inner_text("#result"))
+        errs.clear()  # 刻意重複報到的 409 屬預期
+        inspect_page(page, errs, f"[{vp}] 報到機頁面正常", f"{vp}_flow_checkin_denied")
+        # Staff：入庫確認分頁 → 選儲位 → 確認已放入
+        page.goto(f"{B}/#/staff")
+        settle(page)
+        page.click("[data-tab='checkin']")
+        settle(page)
+        rec_id = next(r["id"] for r in j(api.get("/api/warehouse/checkins?status=arrived", headers=H(T["staff"]))) if r["item"]["id"] == sid)
+        slot = free_slot()
+        page.select_option(f"#cs-{rec_id}", str(slot["id"]))
+        page.locator(f"#cs-{rec_id}").locator("xpath=ancestor::div[contains(@class,'card')][1]").locator("[data-cf='ok']").click()
+        settle(page)
+        it = j(api.get(f"/api/items/{sid}", headers=H(T["staff"])))
+        check(f"[{vp}] 工作人員確認放入儲位後商品為 Stored", f"stored @ {slot['code']}", f"{it['status']} @ {(it.get('location') or {}).get('code')}",
+              it["status"] == "stored" and (it.get("location") or {}).get("code") == slot["code"])
+        page.click("[data-tab='inspect']")
+        settle(page)
+        check(f"[{vp}] 品管分頁列出待品管商品", f"含 #{sid}", "有" if f"#{sid}" in page.inner_text("#panel") else "沒有", f"#{sid}" in page.inner_text("#panel"))
+        page.click(f"[data-insp='{sid}']")
+        settle(page)
+        page.click("#gr [data-v='A']")
+        page.click("#ft [data-v='passed']")
+        page.click("#pass")
+        settle(page)
+        st = j(api.get(f"/api/items/{sid}", headers=H(T["staff"])))["status"]
+        check(f"[{vp}] 介面品管通過後才變成可預訂", "available", st, st == "available")
+        inspect_page(page, errs, f"[{vp}] Staff 入庫確認與品管頁正常", f"{vp}_flow_staff_inspect")
         ctx.close()
 
     # 3-8 介面取消預訂
@@ -441,6 +646,46 @@ with sync_playwright() as p:
         page.screenshot(path=str(SHOTS / f"{vp}_camera_scan.png"))
         ctx.close()
     cam_browser.close()
+
+    # ------------------------------------------------ 5. 倉庫報到機以相機掃描入庫 QR Code（模擬相機畫面）
+    section("5. 倉庫報到機以相機掃描入庫 QR Code（模擬相機畫面）")
+    for vp in VIEWPORTS:
+        cid, ccode = listed(f"UI 相機報到 {vp}")
+        qimg = qrcode.make(ccode, box_size=6, border=4).convert("L").resize((400, 400), Image.NEAREST)
+        frame = Image.new("L", (W_, H_), 255)
+        frame.paste(qimg, ((W_ - 400) // 2, (H_ - 400) // 2))
+        y4m = SHOTS / f"_checkin_camera_{vp}.y4m"
+        with open(y4m, "wb") as f:
+            f.write(f"YUV4MPEG2 W{W_} H{H_} F15:1 Ip A1:1 C420jpeg\n".encode())
+            chroma = bytes([128]) * ((W_ // 2) * (H_ // 2))
+            for _ in range(15):
+                f.write(b"FRAME\n" + frame.tobytes() + chroma + chroma)
+        kb = p.chromium.launch(channel="msedge", args=["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
+                                                       f"--use-file-for-fake-video-capture={y4m}"])
+        ctx = kb.new_context(**VIEWPORTS[vp], permissions=["camera"])
+        ctx.add_init_script(f"localStorage.setItem('dx_token', {json.dumps(T['staff'])})")
+        page = ctx.new_page()
+        page.goto(f"{B}/#/checkin")
+        settle(page)
+        page.click("#cam")
+        try:
+            page.wait_for_function("document.querySelector('#gate') && document.querySelector('#gate').classList.contains('open')", timeout=20000)
+            got, ok = page.inner_text("#gate-label"), True
+        except Exception as e:  # noqa: BLE001
+            got, ok = f"20 秒內閘門沒有開啟（{type(e).__name__}）", False
+        recs = [r for r in j(api.get("/api/warehouse/checkins?status=all", headers=H(T["staff"]))) if r["item"]["id"] == cid]
+        check(f"[{vp}] 相機掃描入庫 QR：報到成功、模擬閘門開啟", "閘門已開啟（模擬）、1 筆報到紀錄", f"{got}／{len(recs)} 筆",
+              ok and len(recs) == 1 and recs[0]["status"] == "arrived")
+        page.screenshot(path=str(SHOTS / f"{vp}_camera_checkin.png"))
+        # 掃描器會在 5 秒後重新開啟：同一張 QR 仍在畫面上，再次掃描必須被拒絕，且不會產生第二筆報到
+        page.wait_for_timeout(9000)
+        recs = [r for r in j(api.get("/api/warehouse/checkins?status=all", headers=H(T["staff"]))) if r["item"]["id"] == cid]
+        logs = [l for l in j(api.get("/api/warehouse/gate-logs", headers=H(T["staff"]))) if l["item_id"] == cid]
+        check(f"[{vp}] 相機持續對著同一張 QR：只報到一次、閘門只開一次", "1 筆報到、1 次開啟",
+              f"{len(recs)} 筆報到、{sum(l['opened'] for l in logs)} 次開啟、{len(logs)} 筆掃描紀錄",
+              len(recs) == 1 and sum(l["opened"] for l in logs) == 1)
+        ctx.close()
+        kb.close()
 
 json.dump({"base": B, "stamp": STAMP, "results": RESULTS}, open(args.out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 fails = [r for r in RESULTS if not r["pass"]]

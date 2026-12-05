@@ -9,6 +9,7 @@
 import argparse
 import io
 import json
+import os
 import sys
 import threading
 import time
@@ -24,6 +25,8 @@ ap.add_argument("--base", required=True)
 ap.add_argument("--db", required=True)
 ap.add_argument("--out", required=True)
 ap.add_argument("--label", default="")
+ap.add_argument("--reviewer-user", default=os.environ.get("DX_QA_REVIEWER_USER", "reviewer"))
+ap.add_argument("--reviewer-pass", default=os.environ.get("DX_QA_REVIEWER_PASS", ""))
 args = ap.parse_args()
 
 B = args.base.rstrip("/")
@@ -31,6 +34,22 @@ c = httpx.Client(base_url=B, timeout=60)
 STAMP = str(int(time.time()))[-6:]
 RESULTS: list[dict] = []
 SECTION = [""]
+
+
+# 商品審核員：帳密由執行者提供（--reviewer-pass 或環境變數 DX_QA_REVIEWER_PASS），不寫在程式碼中
+_RV = {}
+
+
+def reviewer():
+    if "c" not in _RV:
+        if not args.reviewer_pass:
+            raise SystemExit("請提供審核帳號密碼：--reviewer-pass 或環境變數 DX_QA_REVIEWER_PASS")
+        rc = httpx.Client(base_url=B, timeout=60, headers={"X-Requested-With": "XMLHttpRequest"})
+        r = rc.post("/api/reviewer/login", json={"username": args.reviewer_user, "password": args.reviewer_pass})
+        if r.status_code != 200:
+            raise SystemExit(f"審核帳號登入失敗：HTTP {r.status_code} {r.text[:120]}")
+        _RV["c"] = rc
+    return _RV["c"]
 
 
 def section(name):
@@ -116,8 +135,6 @@ _, BUYER_ONLY = make_user("buyeronly", ["buyer"])
 _, SELLER_ONLY = make_user("selleronly", ["seller"])
 _, STAFF_ONLY = make_user("staffonly", ["staff"])
 
-DROP_SLOT = j(c.post("/api/admin/dropoff-slots", headers=ADMIN, json={
-    "dorm_area": "山上", "date": "2030-06-24", "start_time": "12:00", "end_time": "13:00", "capacity": 500}))
 PICK_SLOT = j(c.post("/api/admin/openday-slots", headers=ADMIN, json={
     "date": "2030-09-10", "start_time": "10:00", "end_time": "12:00", "capacity": 500, "location": "QA 測試地點"}))
 j(c.put("/api/admin/settings", headers=ADMIN, json={"reservation_limit": 3}))
@@ -131,7 +148,8 @@ def draft(seller=None, title="QA 電扇", donate=False, price=450, cat="fan"):
     iid = it["id"]
     j(c.patch(f"/api/seller/items/{iid}", headers=seller, json={
         "title": title, "category_id": cats[cat], "price": 0 if donate else price, "seller_condition": 4,
-        "usage_period": "1to2", "has_manual": True, "accessories": "full", "function_status": "normal"}))
+        "usage_period": "1to2", "has_manual": True, "accessories": "full", "function_status": "normal",
+        "length_cm": 30, "width_cm": 30, "height_cm": 90}))
     j(c.post(f"/api/seller/items/{iid}/photos", headers=seller, files={"file": ("p.jpg", PHOTO, "image/jpeg")},
              data={"kind": "photo"}))
     j(c.post(f"/api/seller/items/{iid}/ai/describe", headers=seller))
@@ -141,17 +159,31 @@ def draft(seller=None, title="QA 電扇", donate=False, price=450, cat="fan"):
 
 def free_slot():
     slots = j(c.get("/api/staff/storage-slots?zone=山上", headers=STAFF))
-    return next(s for s in slots if s["code"].startswith(QA_PREFIX) and not s["item_id"] and not s["planned_item_id"])
+    return next(s for s in slots if s["code"].startswith(QA_PREFIX) and not s["item_id"])
+
+
+def publish(iid, seller=None):
+    """Submit for Review → 審核員 Approve，回傳入庫 QR 內容（只有核准後才會產生）。"""
+    j(c.post(f"/api/seller/items/{iid}/submit", headers=seller or SELLER))
+    j(reviewer().post(f"/api/reviewer/items/{iid}/approve", json={}))
+    return j(c.get(f"/api/seller/items/{iid}/checkin", headers=seller or SELLER))["qr"]["code"]
+
+
+def checkin(code):
+    """倉庫入口掃描報到，回傳報到紀錄。"""
+    return j(c.post("/api/warehouse/scan", headers=STAFF, json={"code": code}))["record"]
+
+
+def to_stored(iid, seller=None):
+    rec = checkin(publish(iid, seller))
+    j(c.post(f"/api/warehouse/checkins/{rec['id']}/confirm", headers=STAFF, json={"storage_slot_id": free_slot()["id"]}))
+    return rec
 
 
 def to_available(iid, seller=None):
-    seller = seller or SELLER
-    j(c.post(f"/api/seller/items/{iid}/submit", headers=seller))
-    appt = j(c.post("/api/seller/appointments", headers=seller, json={"item_id": iid, "slot_id": DROP_SLOT["id"]}))["appointment"]
-    j(c.post(f"/api/staff/dropoffs/{appt['id']}/check-in", headers=STAFF, json={"code": appt["qr"]["code"]}))
+    to_stored(iid, seller)
     r = j(c.post(f"/api/staff/items/{iid}/inspection", headers=STAFF, json={
-        "length_cm": 30, "width_cm": 30, "height_cm": 90, "function_test": "passed", "grade": "B",
-        "result": "pass", "storage_slot_id": free_slot()["id"]}))
+        "length_cm": 30, "width_cm": 30, "height_cm": 90, "function_test": "passed", "grade": "B", "result": "pass"}))
     return r["item"]
 
 
@@ -276,7 +308,7 @@ check("被拒絕的設定修改沒有寫入資料庫", "reservation_limit = 3", 
 # 他人資料
 other_draft = draft(SELLER2, "QA 他人草稿")
 status_is("賣家不能修改別人的商品", c.patch(f"/api/seller/items/{other_draft}", headers=SELLER, json={"title": "hacked"}), 404)
-status_is("賣家不能送出別人的商品", c.post(f"/api/seller/items/{other_draft}/submit", headers=SELLER), 404)
+status_is("賣家不能上架別人的商品", c.post(f"/api/seller/items/{other_draft}/publish", headers=SELLER), 404)
 status_is("賣家不能取消別人的商品", c.post(f"/api/seller/items/{other_draft}/cancel", headers=SELLER), 404)
 check("別人的商品名稱沒有被改", "QA 他人草稿", sql("SELECT title FROM items WHERE id=:i", i=other_draft)[0][0],
       sql("SELECT title FROM items WHERE id=:i", i=other_draft)[0][0] == "QA 他人草稿")
@@ -294,16 +326,19 @@ status_is("商品名稱不能超過 60 字", c.patch(f"/api/seller/items/{iid}",
 status_is("不存在的類別被拒", c.patch(f"/api/seller/items/{iid}", headers=SELLER, json={"category_id": 99999}), 400)
 status_is("新舊程度只能 1–5", c.patch(f"/api/seller/items/{iid}", headers=SELLER, json={"seller_condition": 6}), 422)
 status_is("尺寸不能為 0", c.patch(f"/api/seller/items/{iid}", headers=SELLER, json={"length_cm": 0}), 422)
-r = status_is("缺少必填資料時不能送出", c.post(f"/api/seller/items/{iid}/submit", headers=SELLER), 400)
-check("送出失敗時列出缺少的項目", "包含 商品名稱、照片、售價", r.json().get("detail"),
-      all(k in r.json().get("detail", "") for k in ("商品名稱", "照片", "售價")))
+r = status_is("缺少必填資料時不能上架", c.post(f"/api/seller/items/{iid}/publish", headers=SELLER), 400)
+check("上架失敗時列出缺少的項目", "包含 商品名稱、照片、售價、尺寸、功能測試狀態", r.json().get("detail"),
+      all(k in r.json().get("detail", "") for k in ("商品名稱", "照片", "售價", "尺寸", "功能測試狀態")))
+check("上架失敗不會產生入庫 QR", "0", sql("SELECT count(*) FROM checkin_tokens WHERE item_id=:i", i=iid)[0][0],
+      sql("SELECT count(*) FROM checkin_tokens WHERE item_id=:i", i=iid)[0][0] == 0)
 status_is("不能上傳非圖片檔", c.post(f"/api/seller/items/{iid}/photos", headers=SELLER,
                                    files={"file": ("x.txt", b"hello", "text/plain")}, data={"kind": "photo"}), 400)
 status_is("副檔名偽裝成 JPG 的非圖片被拒", c.post(f"/api/seller/items/{iid}/photos", headers=SELLER,
                                           files={"file": ("x.jpg", b"not an image", "image/jpeg")}, data={"kind": "photo"}), 400)
 j(c.patch(f"/api/seller/items/{iid}", headers=SELLER, json={
     "title": f"QA 書桌燈 {STAMP}", "category_id": cats["fan"], "price": 300, "seller_condition": 5, "usage_period": "lt1",
-    "has_manual": True, "accessories": "full", "function_status": "normal", "brand": "QA牌", "model_number": "M-1"}))
+    "has_manual": True, "accessories": "full", "function_status": "normal", "brand": "QA牌", "model_number": "M-1",
+    "length_cm": 25, "width_cm": 20, "height_cm": 45}))
 j(c.post(f"/api/seller/items/{iid}/photos", headers=SELLER, files={"file": ("p.jpg", PHOTO, "image/jpeg")}, data={"kind": "photo"}))
 row = sql("SELECT title, price, seller_condition, brand, model_number, category_id FROM items WHERE id=:i", i=iid)[0]
 check("修改的欄位正確寫入資料庫", f"QA 書桌燈 {STAMP}/300/5/QA牌/M-1",
@@ -312,13 +347,31 @@ check("照片寫入資料庫", "1 張", sql("SELECT count(*) FROM item_photos WH
       sql("SELECT count(*) FROM item_photos WHERE item_id=:i", i=iid)[0][0] == 1)
 j(c.patch(f"/api/seller/items/{iid}", headers=SELLER, json={"description": "手寫描述", "description_confirmed": True}))
 j(c.patch(f"/api/seller/items/{iid}", headers=SELLER, json={"price": 280}))
-r = status_is("改了商品資料後，描述必須重新確認才能送出", c.post(f"/api/seller/items/{iid}/submit", headers=SELLER), 400)
+r = status_is("改了商品資料後，描述必須重新確認才能上架", c.post(f"/api/seller/items/{iid}/publish", headers=SELLER), 400)
 j(c.patch(f"/api/seller/items/{iid}", headers=SELLER, json={"description_confirmed": True}))
-status_is("資料完整後可以送出", c.post(f"/api/seller/items/{iid}/submit", headers=SELLER), 200)
-check("送出後為待入庫品管", "pending_inspection", item_status(iid), item_status(iid) == "pending_inspection")
-status_is("送出後不能直接編輯", c.patch(f"/api/seller/items/{iid}", headers=SELLER, json={"price": 1}), 409)
+r = status_is("資料完整後可以 Submit for Review", c.post(f"/api/seller/items/{iid}/submit", headers=SELLER), 200)
+check("送審後為 Pending Review", "pending_review", item_status(iid), item_status(iid) == "pending_review")
+check("送審後尚未產生入庫 QR", "0", sql("SELECT count(*) FROM checkin_tokens WHERE item_id=:i", i=iid)[0][0],
+      sql("SELECT count(*) FROM checkin_tokens WHERE item_id=:i", i=iid)[0][0] == 0)
+status_is("送審中的商品不在 Marketplace", c.get(f"/api/items/{iid}", headers=BUYER), 404)
+status_is("送審中的商品不能預訂", c.post("/api/buyer/reservations", headers=BUYER, json={"item_id": iid}), 404)
+status_is("一般使用者不能進審核 API", c.post(f"/api/reviewer/items/{iid}/approve", headers={**ADMIN, "X-Requested-With": "XMLHttpRequest"}, json={}), 401)
+status_is("審核員可以核准", reviewer().post(f"/api/reviewer/items/{iid}/approve", json={}), 200)
+check("核准後為 Listed（審核通過、尚未入庫）", "listed", item_status(iid), item_status(iid) == "listed")
+pub_code = j(c.get(f"/api/seller/items/{iid}/checkin", headers=SELLER))["qr"]["code"]
+tok_row = sql("SELECT item_id, seller_id, status FROM checkin_tokens WHERE token=:t", t=pub_code.split(":")[-1])
+seller_id = j(c.get("/api/auth/me", headers=SELLER))["id"]
+check("核准時自動產生入庫 QR，綁定 Listing ID 與 Seller ID", f"({iid}, {seller_id}, active)", tok_row,
+      [tuple(x) for x in tok_row] == [(iid, seller_id, "active")])
+check("入庫 QR 只含隨機 token，不含 ID 或個人資料", "DX1:checkin:<token>", pub_code,
+      pub_code.startswith("DX1:checkin:") and pub_code.count(":") == 2 and SELLER_EMAIL.split("@")[0] not in pub_code)
+status_is("上架後不能直接編輯", c.patch(f"/api/seller/items/{iid}", headers=SELLER, json={"price": 1}), 409)
+r = status_is("審核通過（Listed）商品公開可瀏覽", c.get(f"/api/items/{iid}", headers=BUYER), 200)
+check("審核通過不代表已入庫：庫存狀態為尚未入庫", "not_received", r.json().get("stock_state"), r.json().get("stock_state") == "not_received")
 status_is("可以撤回修改", c.post(f"/api/seller/items/{iid}/withdraw", headers=SELLER), 200)
-check("撤回後回到草稿", "draft", item_status(iid), item_status(iid) == "draft")
+check("撤回後回到草稿，入庫 QR 作廢", "draft / revoked",
+      f"{item_status(iid)} / {sql('SELECT status FROM checkin_tokens WHERE item_id=:i', i=iid)[0][0]}",
+      item_status(iid) == "draft" and sql("SELECT status FROM checkin_tokens WHERE item_id=:i", i=iid)[0][0] == "revoked")
 don = j(c.post("/api/seller/items", headers=SELLER, json={"listing_type": "donate"}))["id"]
 j(c.patch(f"/api/seller/items/{don}", headers=SELLER, json={"price": 999}))
 check("捐贈商品價格固定為 0", "0", sql("SELECT price FROM items WHERE id=:i", i=don)[0][0],
@@ -364,34 +417,46 @@ check("賣家本人看得到精確儲位編號", "有 code", (j(c.get(f"/api/ite
 # ================================================================ 4. 商品狀態轉換
 section("4. 商品狀態轉換")
 s_id = draft(title=f"QA 狀態 {STAMP}")
-j(c.post(f"/api/seller/items/{s_id}/submit", headers=SELLER))
-appt = j(c.post("/api/seller/appointments", headers=SELLER, json={"item_id": s_id, "slot_id": DROP_SLOT["id"]}))["appointment"]
-status_is("未報到前，品管被拒", c.post(f"/api/staff/items/{s_id}/inspection", headers=STAFF, json={
-    "function_test": "passed", "grade": "B", "result": "pass", "storage_slot_id": free_slot()["id"]}), 400)
-status_is("同一商品不能重複預約入庫", c.post("/api/seller/appointments", headers=SELLER, json={"item_id": s_id, "slot_id": DROP_SLOT["id"]}), 409)
-status_is("入庫 QR 拿去核銷別的預約被拒", c.post(f"/api/staff/dropoffs/{appt['id']}/check-in", headers=STAFF,
-                                            json={"code": appt["qr"]["code"].replace(f":{appt['id']}:", ":999999:")}), 400)
-j(c.post(f"/api/staff/dropoffs/{appt['id']}/check-in", headers=STAFF, json={"code": appt["qr"]["code"]}))
-status_is("入庫報到 QR 不能重複核銷", c.post(f"/api/staff/dropoffs/{appt['id']}/check-in", headers=STAFF, json={"code": appt["qr"]["code"]}), 409)
-status_is("已報到的商品，賣家不能自行取消", c.post(f"/api/seller/items/{s_id}/cancel", headers=SELLER), 400)
-status_is("已報到的商品，賣家不能撤回", c.post(f"/api/seller/items/{s_id}/withdraw", headers=SELLER), 400)
+code = publish(s_id)
+status_is("未入庫前，品管被拒", c.post(f"/api/staff/items/{s_id}/inspection", headers=STAFF, json={
+    "function_test": "passed", "grade": "B", "result": "pass"}), 409)
+status_is("賣家不能自己掃描報到", c.post("/api/warehouse/scan", headers=SELLER, json={"code": code}), 403)
+status_is("偽造的入庫 QR 被拒", c.post("/api/warehouse/scan", headers=STAFF, json={"code": "DX1:checkin:" + "A" * 32}), 404)
+check("驗證失敗不改變商品狀態", "listed", item_status(s_id), item_status(s_id) == "listed")
+rec = checkin(code)
+check("掃描報到成功：商品仍為 Listed（等待確認交付）", "listed / arrived", f"{item_status(s_id)} / {rec['status']}",
+      item_status(s_id) == "listed" and rec["status"] == "arrived")
+glog = sql("SELECT result, opened, controller FROM gate_access_logs WHERE item_id=:i ORDER BY id DESC LIMIT 1", i=s_id)
+check("驗證成功才開啟閘門（Mock Gate）並記錄", "granted / 開啟 / mock", glog, [tuple(x) for x in glog] == [("granted", True, "mock")])
+status_is("入庫 QR 不能重複報到", c.post("/api/warehouse/scan", headers=STAFF, json={"code": code}), 409)
+glog = sql("SELECT result, opened FROM gate_access_logs WHERE item_id=:i ORDER BY id DESC LIMIT 1", i=s_id)
+check("重複報到被拒、閘門不開，且有紀錄", "denied / 未開啟", glog, [tuple(x) for x in glog] == [("denied", False)])
+status_is("已報到但未確認交付，品管被拒", c.post(f"/api/staff/items/{s_id}/inspection", headers=STAFF, json={
+    "function_test": "passed", "grade": "B", "result": "pass"}), 409)
+status_is("已報到的商品，賣家不能自行取消", c.post(f"/api/seller/items/{s_id}/cancel", headers=SELLER), 409)
+status_is("已報到的商品，賣家不能撤回", c.post(f"/api/seller/items/{s_id}/withdraw", headers=SELLER), 409)
+slot_ = free_slot()
+j(c.post(f"/api/warehouse/checkins/{rec['id']}/confirm", headers=STAFF, json={"storage_slot_id": slot_["id"]}))
+inv = sql("SELECT status, storage_slot_id, seller_id FROM warehouse_inventory WHERE item_id=:i", i=s_id)
+check("確認交付後才變成 Stored，並建立庫存紀錄", f"stored / in_stock@{slot_['code']}", f"{item_status(s_id)} / {inv}",
+      item_status(s_id) == "stored" and [tuple(x) for x in inv] == [("in_stock", slot_["id"], seller_id)])
+st_ = j(c.get(f"/api/items/{s_id}", headers=BUYER)).get("stock_state")
+check("Stored（待品管）的庫存狀態與可預訂分開顯示", "stored_pending_qc", st_, st_ == "stored_pending_qc")
 it = j(c.post(f"/api/staff/items/{s_id}/inspection", headers=STAFF, json={
-    "length_cm": 30, "width_cm": 30, "height_cm": 80, "function_test": "passed", "grade": "A", "result": "pass",
-    "storage_slot_id": free_slot()["id"]}))["item"]
-check("品管通過後上架為可預訂", "available", it["status"], it["status"] == "available")
+    "length_cm": 30, "width_cm": 30, "height_cm": 80, "function_test": "passed", "grade": "A", "result": "pass"}))["item"]
+check("品管通過後才變成可預訂", "available", it["status"], it["status"] == "available")
 for to in ("sold", "picked_up", "draft"):
     status_is(f"Admin 不能把可預訂商品直接改成 {to}", c.post(f"/api/admin/items/{s_id}/status", headers=ADMIN, json={"to": to}), 409)
 status_is("Admin 不能設成不存在的狀態", c.post(f"/api/admin/items/{s_id}/status", headers=ADMIN, json={"to": "teleported"}), 409)
 check("非法轉換後狀態不變", "available", item_status(s_id), item_status(s_id) == "available")
 j(c.post(f"/api/admin/items/{s_id}/status", headers=ADMIN, json={"to": "stored", "reason": "QA 下架"}))
 check("Admin 可下架回到已入庫", "stored", item_status(s_id), item_status(s_id) == "stored")
-status_is("已入庫（未上架）商品不能預訂", c.post("/api/buyer/reservations", headers=BUYER, json={"item_id": s_id}), 404)
+# 商品審核上線後，Stored 屬於公開、可預訂的狀態（見 DEVELOPMENT_PLAN.md「Admin 下架」說明）
+status_is("Stored 商品仍公開可瀏覽", c.get(f"/api/items/{s_id}", headers=BUYER), 200)
 j(c.post(f"/api/admin/items/{s_id}/status", headers=ADMIN, json={"to": "available"}))
 # 品管不通過 → 捐贈
 f_id = draft(title=f"QA 不通過 {STAMP}")
-j(c.post(f"/api/seller/items/{f_id}/submit", headers=SELLER))
-appt = j(c.post("/api/seller/appointments", headers=SELLER, json={"item_id": f_id, "slot_id": DROP_SLOT["id"]}))["appointment"]
-j(c.post(f"/api/staff/dropoffs/{appt['id']}/check-in", headers=STAFF, json={"code": appt["qr"]["code"]}))
+to_stored(f_id)
 it = j(c.post(f"/api/staff/items/{f_id}/inspection", headers=STAFF, json={
     "function_test": "failed", "result": "fail", "notes": "QA 無法運轉", "suggestion": "donate"}))["item"]
 check("品管不通過為 rejected", "rejected", it["status"], it["status"] == "rejected")
@@ -400,9 +465,10 @@ j(c.post(f"/api/seller/items/{f_id}/donate", headers=SELLER))
 check("賣家同意後轉捐贈／回收", "donation", item_status(f_id), item_status(f_id) == "donation")
 # 稽核紀錄
 aud = sql("SELECT from_status, to_status FROM audit_logs WHERE item_id=:i AND action='status_change' ORDER BY id", i=s_id)
-check("每次狀態變更都寫入稽核紀錄", "draft→pending→stored→available→stored→available",
+check("每次狀態變更都寫入稽核紀錄", "draft→pending_review→listed→stored→available→stored→available",
       " → ".join(f"{a}>{b}" for a, b in aud),
-      [tuple(x) for x in aud] == [("draft", "pending_inspection"), ("pending_inspection", "stored"), ("stored", "available"),
+      [tuple(x) for x in aud] == [("draft", "pending_review"), ("pending_review", "listed"), ("listed", "stored"),
+                                  ("stored", "available"),
                                   ("available", "stored"), ("stored", "available")])
 
 # ================================================================ 5. 預訂與取消
@@ -605,47 +671,53 @@ for k in range(4):
     ])
     ist = item_status(x)
     nres = sql("SELECT count(*) FROM reservations WHERE item_id=:i AND status IN ('active','handed_over')", i=x)[0][0]
-    ok = codes.count(200) == 1 and ((ist == "stored" and nres == 0) or (ist == "reserved" and nres == 1))
+    # Stored 現在也可以預訂：先下架再預訂時兩者都會成功，只要商品狀態與有效預訂數一致即可
+    ok = codes.count(200) >= 1 and ((ist == "stored" and nres == 0) or (ist == "reserved" and nres == 1))
     if not ok:
         race_bad += 1
         print("    競爭結果", codes, ist, nres)
     for rr in j(c.get("/api/buyer/reservations", headers=BUYERS[5 + k]))["reservations"]:
         if rr["status"] == "active":
             c.post(f"/api/buyer/reservations/{rr['id']}/cancel", headers=BUYERS[5 + k])
-check("Admin 下架與買家預訂同時發生（4 次）：不會出現「已下架卻有有效預訂」", "每次只有 1 個成功，狀態一致",
+check("Admin 改狀態與買家預訂同時發生（4 次）：商品狀態與有效預訂一致", "狀態一致",
       f"{race_bad} 次不一致", race_bad == 0)
 
-# 同時：賣家撤回／取消入庫預約 vs 工作人員報到
+# 同時：賣家撤回 vs 倉庫入口掃描報到
 race_bad = 0
 for k in range(4):
     x = draft(title=f"QA 撤回報到競爭 {k} {STAMP}")
-    j(c.post(f"/api/seller/items/{x}/submit", headers=SELLER))
-    ap = j(c.post("/api/seller/appointments", headers=SELLER, json={"item_id": x, "slot_id": DROP_SLOT["id"]}))["appointment"]
-    seller_call = (lambda cl, x=x: cl.post(f"/api/seller/items/{x}/withdraw", headers=SELLER)) if k % 2 == 0 else                   (lambda cl, ap=ap: cl.delete(f"/api/seller/appointments/{ap['id']}", headers=SELLER))
-    codes = parallel([seller_call, lambda cl, ap=ap: cl.post(f"/api/staff/dropoffs/{ap['id']}/check-in", headers=STAFF,
-                                                              json={"code": ap["qr"]["code"]})])
+    code_ = publish(x)
+    codes = parallel([lambda cl, x=x: cl.post(f"/api/seller/items/{x}/withdraw", headers=SELLER),
+                      lambda cl, code_=code_: cl.post("/api/warehouse/scan", headers=STAFF, json={"code": code_})])
     ist = item_status(x)
-    ast = sql("SELECT status FROM dropoff_appointments WHERE id=:a", a=ap["id"])[0][0]
-    qst = sql("SELECT status FROM qr_tokens WHERE purpose='dropoff' AND ref_id=:a", a=ap["id"])[0][0]
-    ok = codes.count(200) == 1 and (
-        (ast == "checked_in" and ist == "pending_inspection" and qst == "used")
-        or (ast == "cancelled" and qst == "revoked" and ist == ("draft" if k % 2 == 0 else "pending_inspection")))
+    nrec = sql("SELECT count(*) FROM warehouse_checkin_records WHERE item_id=:i", i=x)[0][0]
+    tst = sql("SELECT status FROM checkin_tokens WHERE item_id=:i ORDER BY id", i=x)[0][0]
+    ok = sorted(codes) == [200, 409] and ((ist == "listed" and nrec == 1 and tst == "used") or (ist == "draft" and nrec == 0 and tst == "revoked"))
     if not ok:
         race_bad += 1
-        print("    競爭結果", codes, ist, ast, qst)
-check("賣家撤回／取消入庫預約與工作人員報到同時發生（4 次）：只有一方成功，狀態一致", "每次只有 1 個成功",
+        print("    競爭結果", codes, ist, nrec, tst)
+check("賣家撤回與入庫掃描同時發生（4 次）：只有一方成功，狀態一致", "每次只有 1 個成功",
       f"{race_bad} 次不一致", race_bad == 0)
+
+# 同時：同一張入庫 QR 在多個掃描器同時掃描
+race_bad = 0
+for k in range(3):
+    x = draft(title=f"QA 同時掃描 {k} {STAMP}")
+    code_ = publish(x)
+    codes = parallel([lambda cl, code_=code_: cl.post("/api/warehouse/scan", headers=STAFF, json={"code": code_})] * 6)
+    nrec = sql("SELECT count(*) FROM warehouse_checkin_records WHERE item_id=:i", i=x)[0][0]
+    nopen = sql("SELECT count(*) FROM gate_access_logs WHERE item_id=:i AND opened = :t", i=x, t=True)[0][0]
+    if not (codes.count(200) == 1 and nrec == 1 and nopen == 1):
+        race_bad += 1
+        print("    同時掃描", codes, nrec, nopen)
+check("同一張入庫 QR 同時掃描 6 次（3 輪）：只報到 1 次、閘門只開 1 次", "每輪 1 個成功", f"{race_bad} 輪不一致", race_bad == 0)
 
 # 同時：兩位工作人員品管同一件商品
 x = draft(title=f"QA 同時品管 {STAMP}")
-j(c.post(f"/api/seller/items/{x}/submit", headers=SELLER))
-ap = j(c.post("/api/seller/appointments", headers=SELLER, json={"item_id": x, "slot_id": DROP_SLOT["id"]}))["appointment"]
-j(c.post(f"/api/staff/dropoffs/{ap['id']}/check-in", headers=STAFF, json={"code": ap["qr"]["code"]}))
-slots2 = [s_["id"] for s_ in j(c.get("/api/staff/storage-slots?zone=山上", headers=STAFF))
-          if s_["code"].startswith(QA_PREFIX) and not s_["item_id"] and not s_["planned_item_id"]][:2]
-codes = parallel([(lambda cl, sid=sid, h=h: cl.post(f"/api/staff/items/{x}/inspection", headers=h, json={
-    "length_cm": 30, "width_cm": 30, "height_cm": 90, "function_test": "passed", "grade": "B", "result": "pass",
-    "storage_slot_id": sid})) for sid, h in zip(slots2, [STAFF, STAFF_ONLY])])
+to_stored(x)
+codes = parallel([(lambda cl, h=h: cl.post(f"/api/staff/items/{x}/inspection", headers=h, json={
+    "length_cm": 30, "width_cm": 30, "height_cm": 90, "function_test": "passed", "grade": "B", "result": "pass"}))
+    for h in (STAFF, STAFF_ONLY)])
 n_ins = sql("SELECT count(*) FROM inspections WHERE item_id=:i", i=x)[0][0]
 n_aud = sql("SELECT count(*) FROM audit_logs WHERE item_id=:i AND to_status='available'", i=x)[0][0]
 check("兩位工作人員同時品管同一件商品：只有 1 筆品管紀錄", "1 個 200；品管 1 筆、上架紀錄 1 筆",
@@ -704,10 +776,37 @@ v = q("SELECT count(*) FROM (SELECT ref_id FROM qr_tokens WHERE purpose='pickup'
 check("每筆訂單只有 1 張取貨 QR", "0 筆重複", v, v == 0)
 v = q("SELECT count(*) FROM (SELECT storage_slot_id FROM items WHERE storage_slot_id IS NOT NULL AND status IN ('stored','available','reserved') GROUP BY storage_slot_id HAVING count(*)>1) t")
 check("同一儲位沒有兩件商品", "0", v, v == 0)
-v = q("SELECT count(*) FROM items i WHERE i.status IN ('stored','available','reserved') AND i.storage_slot_id IS NULL")
+IN_STOCK = "EXISTS (SELECT 1 FROM warehouse_inventory w WHERE w.item_id=i.id AND w.status='in_stock')"
+# 審核通過即可預訂：已預訂但尚未入庫的商品本來就沒有儲位，只檢查「實際在倉庫中」的商品
+v = q("SELECT count(*) FROM items i WHERE (i.status IN ('stored','available') OR (i.status='reserved' AND " + IN_STOCK + ")) "
+      "AND i.storage_slot_id IS NULL")
 check("倉庫中的商品都有儲位", "0 件遺失儲位", v, v == 0)
-v = q("SELECT count(*) FROM (SELECT item_id FROM dropoff_appointments WHERE status IN ('booked','checked_in') GROUP BY item_id HAVING count(*)>1) t")
-check("每件商品最多 1 筆有效入庫預約", "0", v, v == 0)
+v = q("SELECT count(*) FROM (SELECT item_id FROM checkin_tokens WHERE status='active' GROUP BY item_id HAVING count(*)>1) t")
+check("每件商品最多 1 張有效入庫 QR", "0", v, v == 0)
+v = q("SELECT count(*) FROM checkin_tokens t JOIN items i ON i.id=t.item_id WHERE t.status='active' AND i.status <> 'listed' "
+      "AND NOT (i.status='reserved' AND NOT " + IN_STOCK + ")")
+check("只有審核通過、尚未入庫的商品有有效的入庫 QR", "0", v, v == 0)
+v = q("SELECT count(*) FROM checkin_tokens t JOIN items i ON i.id=t.item_id WHERE i.status IN ('draft','pending_review','revision_requested','review_rejected') AND t.status='active'")
+check("送審中、要求補件、審核未通過的商品沒有入庫 QR", "0", v, v == 0)
+v = q("SELECT count(*) FROM checkin_tokens t WHERE t.review_id IS NOT NULL AND NOT EXISTS "
+      "(SELECT 1 FROM product_reviews r WHERE r.id=t.review_id AND r.status='approved')")
+check("每張入庫 QR 都對應一筆核准紀錄", "0", v, v == 0)
+v = q("SELECT count(*) FROM (SELECT item_id FROM product_reviews WHERE status='pending' GROUP BY item_id HAVING count(*)>1) t")
+check("每件商品最多 1 筆待審核申請", "0", v, v == 0)
+v = q("SELECT count(*) FROM items i WHERE i.status='pending_review' AND NOT EXISTS "
+      "(SELECT 1 FROM product_reviews r WHERE r.item_id=i.id AND r.status='pending')")
+check("等待審核的商品都有待審核申請", "0", v, v == 0)
+v = q("SELECT count(*) FROM gate_access_logs WHERE opened = true AND result <> 'granted'")
+check("閘門只在驗證成功時開啟", "0", v, v == 0)
+v = q("SELECT count(*) FROM items i WHERE (i.status IN ('stored','available') OR (i.status='reserved' AND i.storage_slot_id IS NOT NULL)) AND NOT EXISTS "
+      "(SELECT 1 FROM warehouse_inventory w WHERE w.item_id=i.id AND w.status='in_stock' AND w.storage_slot_id=i.storage_slot_id)")
+check("倉庫中的商品都有一致的庫存紀錄（儲位相同）", "0", v, v == 0)
+v = q("SELECT count(*) FROM warehouse_inventory w JOIN items i ON i.id=w.item_id WHERE w.status='in_stock' "
+      "AND i.status NOT IN ('stored','available','reserved')")
+check("離開倉庫的商品，庫存紀錄都已釋出", "0", v, v == 0)
+v = q("SELECT count(*) FROM items i WHERE i.status='stored' AND NOT EXISTS (SELECT 1 FROM warehouse_checkin_records r "
+      "WHERE r.item_id=i.id AND r.status='confirmed') AND EXISTS (SELECT 1 FROM checkin_tokens t WHERE t.item_id=i.id)")
+check("每件 Stored 商品都有「確認交付」的報到紀錄", "0", v, v == 0)
 # 稽核紀錄的最後狀態必須等於商品目前狀態（本次測試建立的商品）
 rows = sql("""SELECT i.id, i.status, (SELECT a.to_status FROM audit_logs a WHERE a.item_id=i.id AND a.action='status_change'
               ORDER BY a.id DESC LIMIT 1) FROM items i WHERE i.title LIKE :t""", t=f"%{STAMP}%")

@@ -13,7 +13,9 @@ const ROUTES = [
   ["sell", { load: () => import("./pages/sell.js"), auth: true, roles: ["seller"] }],
   ["sell/:id", { load: () => import("./pages/sell.js"), auth: true, roles: ["seller"] }],
   ["seller", { load: () => import("./pages/seller.js"), auth: true, roles: ["seller"] }],
-  ["storage/:id", { load: () => import("./pages/storage.js"), auth: true, roles: ["seller"] }],
+  ["listing/:id", { load: () => import("./pages/listing.js"), auth: true, roles: ["seller"] }],
+  ["storage/:id", { load: () => import("./pages/listing.js"), auth: true, roles: ["seller"] }],  // 舊連結
+  ["checkin", { load: () => import("./pages/checkin.js"), auth: true, roles: ["staff"] }],
   ["buyer", { load: () => import("./pages/buyer.js"), auth: true, roles: ["buyer"] }],
   ["reserve/:id", { load: () => import("./pages/reserve.js"), auth: true, roles: ["buyer"] }],
   ["pickup/:id", { load: () => import("./pages/pickup.js"), auth: true, roles: ["buyer"] }],
@@ -21,6 +23,12 @@ const ROUTES = [
   ["admin", { load: () => import("./pages/admin.js"), auth: true, roles: ["admin"] }],
   ["me", { load: () => import("./pages/me.js"), auth: true }],
   ["notifications", { load: () => import("./pages/notifications.js"), auth: true }],
+  // 商品審核後台：獨立的審核帳號（伺服器端 Cookie Session），與政大信箱登入無關。
+  // 頁面會先向後端確認審核 Session，未登入就導向 review/login；真正的權限檢查在後端。
+  ["review/login", { load: () => import("./pages/review.js").then((m) => ({ render: m.renderLogin })) }],
+  ["review/item/:id", { load: () => import("./pages/review.js").then((m) => ({ render: m.renderDetail })) }],
+  ["review", { load: () => import("./pages/review.js") }],
+  ["review/:tab", { load: () => import("./pages/review.js") }],
 ];
 
 export const hasRole = (role) => {
@@ -61,9 +69,21 @@ function tabs() {
   return t;
 }
 
+// 審核後台只顯示審核相關的導覽，不出現上架、預訂等買賣功能
+const REVIEW_NAV = [["review/overview", "info", "Overview", "總覽"], ["review/pending", "box", "Pending", "待審核"],
+  ["review/messages", "bell", "Messages", "私訊"], ["review/history", "clock", "History", "紀錄"]];
+
 function renderNav(path) {
   const root = path.split("/")[0] || "market";
-  const alias = { item: "market", reserve: "buyer", pickup: "buyer", storage: "seller", seller: "me", notifications: "me", login: "login",
+  if (root === "review") {
+    const cur = "review/" + (path.split("/")[1] || "overview");
+    document.getElementById("tabbar").innerHTML = REVIEW_NAV.map(([p, ic, en, zh]) =>
+      `<a href="#/${p}" class="${cur === p ? "active" : ""}" aria-label="${zh}">${icon(ic)}<span>${en}</span></a>`).join("");
+    document.getElementById("topnav").innerHTML = `<span class="small muted" style="align-self:center">Reviewer Console</span>` +
+      REVIEW_NAV.map(([p, , en]) => `<a href="#/${p}" class="${cur === p ? "active" : ""}">${en}</a>`).join("");
+    return;
+  }
+  const alias = { item: "market", reserve: "buyer", pickup: "buyer", storage: "seller", listing: "seller", checkin: "staff", seller: "me", notifications: "me", login: "login",
     openday: "market", donate: "market", transactions: "me" };
   const active = alias[root] ?? root;
   const tb = tabs();

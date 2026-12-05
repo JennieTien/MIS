@@ -7,7 +7,7 @@ import { dimsSourceText, esc, icon, price, run, toast } from "../ui.js";
 const GRADE_TEXT = { like_new: "Like New 近全新", good: "Good 良好", fair: "Fair 使用痕跡明顯", poor: "Poor 磨損嚴重" };
 const CONF_TEXT = { high: "高", medium: "中", low: "低" };
 
-const STEP_NAMES = ["照片・AI 品管", "尺寸測量", "商品問答", "描述・確認刊登"];
+const STEP_NAMES = ["照片・AI 品管", "尺寸測量", "商品問答", "描述・送出審核"];
 
 export async function render(view, { id, query }) {
   view.className = "view narrow";
@@ -16,9 +16,17 @@ export async function render(view, { id, query }) {
   const [cats, arInfo] = await Promise.all([get("/api/categories"), arDiagnose()]);
   const ar = arInfo.supported;
   let item = await get(`/api/items/${id}`);
-  if (item.status !== "draft") {
-    view.innerHTML = `<div class="empty">${icon("box")}<h2>此商品已送出</h2><p>目前狀態：${esc(item.status_label)}</p><a class="btn" href="#/seller">查看我的上架</a></div>`;
+  if (!["draft", "revision_requested"].includes(item.status)) {
+    view.innerHTML = `<div class="empty">${icon("box")}<h2>此商品已送出</h2><p>目前狀態：${esc(item.status_label)}</p><a class="btn" href="#/listing/${item.id}">查看審核狀態</a></div>`;
     return;
+  }
+  // 審核員要求補件：在每一步上方顯示補件要求
+  let revisionNote = "";
+  if (item.status === "revision_requested") {
+    const st = await get(`/api/seller/items/${item.id}/review`);
+    const last = st.reviews.find((r) => r.status === "revision_requested");
+    revisionNote = `<div class="notice warn small"><strong>審核員要求補件：</strong>${esc(last?.comment || "")}
+      <div class="tiny" style="margin-top:4px">修改完成後請在最後一步重新送出審核。<a href="#/listing/${item.id}">查看審核訊息</a></div></div>`;
   }
   let step = Math.min(Math.max(parseInt(query.get("step") || "0", 10) || 0, 0), 3);
   let aiResult = null;
@@ -37,7 +45,7 @@ export async function render(view, { id, query }) {
         <span class="badge ${item.listing_type === "donate" ? "free" : "info"}">${item.listing_type === "donate" ? "免費捐贈 Donate" : "出售 Sell"}</span></div>
       <h1 class="page-title">${STEP_NAMES[step]}<span class="en">AI Smart Listing・Step ${step + 1} / 4</span></h1>
       <div class="stepper">${STEP_NAMES.map((_, i) => `<i class="${i <= step ? "on" : ""}"></i>`).join("")}</div>
-      <div class="stack-lg">${inner}</div>
+      <div class="stack-lg">${revisionNote}${inner}</div>
       <div style="margin-top:26px"><button class="btn block lg" id="next">${nextLabel}</button></div>`;
   }
 
@@ -73,7 +81,7 @@ export async function render(view, { id, query }) {
 
       <div id="vid-block" class="${isElectric() ? "" : "hidden"}">
         <div class="label">電器運轉影片（選填）</div>
-        <p class="small muted" style="margin:0 0 8px">影片只作為工作人員參考，功能是否正常以入庫時的實際測試為準。</p>
+        <p class="small muted" style="margin:0 0 8px">影片只作為工作人員參考，功能是否正常以入庫品管時的實際測試為準。</p>
         <label class="btn ghost sm" for="vd">${icon("camera")} 上傳運轉影片</label>
         <input id="vd" type="file" accept="video/mp4,video/webm,video/quicktime" hidden>
         <div class="thumbs">${videos.map((p) => `<div class="t"><video src="${esc(p.url)}" muted></video><span class="badge kind">影片</span><button data-del="${p.id}" aria-label="刪除">×</button></div>`).join("")}</div>
@@ -208,7 +216,7 @@ export async function render(view, { id, query }) {
       <ul>${issues.length ? issues.map((i) => `<li>${esc(i)}</li>`).join("") : "<li>解析度、亮度、清晰度皆正常</li>"}</ul>
       ${r.retake_suggestions?.length ? `<div class="label" style="margin-top:8px">補拍建議</div><ul>${r.retake_suggestions.map((i) => `<li>${esc(i)}</li>`).join("")}</ul>` : ""}
       ${r.recommend_donation ? `<div class="notice warn" style="margin-top:8px">AI 評估外觀為 Poor，可能不適合出售，建議改為免費捐贈或環保回收（最後仍由工作人員判定）。<button class="btn ghost sm" id="ai-donate">改為捐贈</button></div>` : ""}
-      <p class="tiny muted" style="margin:8px 0 0">AI 不會從照片判定電器功能；功能以入庫時工作人員實際測試為準。${r.is_demo ? "" : esc(r.notes[0] || "")}</p>`;
+      <p class="tiny muted" style="margin:8px 0 0">AI 不會從照片判定電器功能；功能以入庫品管時工作人員實際測試為準。${r.is_demo ? "" : esc(r.notes[0] || "")}</p>`;
   }
 
   // ---------- Step 2：AR 尺寸（不支援時手動測量） ----------
@@ -218,13 +226,13 @@ export async function render(view, { id, query }) {
     const ZH = { length: "長", width: "寬", height: "高" };
     view.innerHTML = shell(`
       ${ar ? `<div class="card flat stack">
-          <div class="row">${icon("ruler").replace("<svg", '<svg style="width:28px;height:28px;color:var(--primary)"')}<div><strong>AR 智慧測量</strong><div class="small muted">用手機相機點擊商品兩端估算長、寬、高。AR 為估算值，量完可手動修正，入庫時工作人員會再實測。</div></div></div>
+          <div class="row">${icon("ruler").replace("<svg", '<svg style="width:28px;height:28px;color:var(--primary)"')}<div><strong>AR 智慧測量</strong><div class="small muted">用手機相機點擊商品兩端估算長、寬、高。AR 為估算值，量完可手動修正，品管時工作人員會再實測。</div></div></div>
           <button class="btn block" id="ar">開始 AR 測量（長→寬→高）</button>
           <div class="row" style="gap:6px">${KEYS.map((k) => `<button class="btn ghost sm" data-ar="${k}">只重量${ZH[k]}</button>`).join("")}</div></div>`
         : `<div class="notice"><strong>此裝置無法使用 AR 測量，請改用手動測量。</strong><div class="small" style="margin-top:4px">原因：${esc(arInfo.reason)}</div>
-            <div class="small muted" style="margin-top:4px">請用捲尺測量後填入下方欄位，或留空由工作人員入庫時實測。</div></div>`}
+            <div class="small muted" style="margin-top:4px">請用捲尺測量後填入下方欄位（上架必填）。</div></div>`}
       <div>
-        <div class="label">商品規格（cm）</div>
+        <div class="label">商品尺寸（cm）<span class="tiny muted">・必填</span></div>
         <div class="dims-grid">
           ${KEYS.map((k) => `<div class="field"><label for="d-${k}" class="small">${ZH[k]}</label>
             <div class="input-suffix"><input id="d-${k}" class="input" type="number" inputmode="decimal" min="1" max="500" step="0.5" value="${d[k] ?? ""}"><span>cm</span></div></div>`).join("")}
@@ -243,7 +251,7 @@ export async function render(view, { id, query }) {
     const showSrc = () => {
       const v = current();
       const dd = { length: +v.length, width: +v.width, height: +v.height, source };
-      $("#dsrc").textContent = source && v.length ? `目前數值來源：${dimsSourceText(dd)}` : "尚未填寫尺寸。可留空，工作人員入庫時會實際測量。";
+      $("#dsrc").textContent = source && v.length ? `目前數值來源：${dimsSourceText(dd)}` : "尚未填寫尺寸（必填）。品管時工作人員會再實際測量。";
     };
     showSrc();
     KEYS.forEach((k) => $(`#d-${k}`).addEventListener("input", () => {
@@ -276,10 +284,10 @@ export async function render(view, { id, query }) {
     $("#next").addEventListener("click", (e) => run(e.currentTarget, async () => {
       const vals = KEYS.map((k) => $(`#d-${k}`).value.trim());
       const filled = vals.filter(Boolean).length;
-      if (filled && filled < 3) throw new Error("請完整填寫長、寬、高，或全部留空");
-      if (filled && vals.some((v) => !(+v > 0 && +v <= 500))) throw new Error("尺寸需介於 0–500 cm");
-      const unchanged = filled && KEYS.every((k, i) => +vals[i] === item.dims[k]) && source === item.dims.source;
-      if (filled && !unchanged) await save({ length_cm: +vals[0], width_cm: +vals[1], height_cm: +vals[2], dims_source: source || "manual" });
+      if (filled < 3) throw new Error("請填寫商品的長、寬、高（上架必填）");
+      if (vals.some((v) => !(+v > 0 && +v <= 500))) throw new Error("尺寸需介於 0–500 cm");
+      const unchanged = KEYS.every((k, i) => +vals[i] === item.dims[k]) && source === item.dims.source;
+      if (!unchanged) await save({ length_cm: +vals[0], width_cm: +vals[1], height_cm: +vals[2], dims_source: source || "manual" });
       go(2);
     }));
   }
@@ -298,8 +306,10 @@ export async function render(view, { id, query }) {
       <div class="field"><div class="label">使用時間</div>${ch("usage_period", { lt1: "一年內", "1to2": "1–2 年", gt2: "2 年以上" }, item.usage_period)}</div>
       <div class="field"><div class="label">是否有說明書</div>${ch("has_manual", { true: "有", false: "無" }, item.has_manual)}</div>
       <div class="field"><div class="label">是否附配件</div>${ch("accessories", { full: "完整", partial: "部分", none: "無" }, item.accessories)}</div>
-      ${elec ? `<div class="field"><div class="label">功能狀態</div>${ch("function_status", { normal: "正常", partial: "部分異常", not_tested: "尚未測試" }, item.function_status)}
-        <div class="tiny muted" style="margin-top:4px">此為賣家申報，買家看到的功能狀態以工作人員實測為準；未測試者標示 Not Tested。</div></div>` : ""}
+      <div class="field"><div class="label">功能測試狀態</div>${elec
+          ? ch("function_status", { normal: "測試正常", partial: "部分異常", not_tested: "尚未測試" }, item.function_status)
+          : ch("function_status", { normal: "功能正常", partial: "部分異常", not_applicable: "不適用（無功能可測）" }, item.function_status)}
+        <div class="tiny muted" style="margin-top:4px">此為賣家申報，買家看到的功能狀態以工作人員品管實測為準；未測試者標示 Not Tested。</div></div>
       <div class="field ${item.listing_type === "donate" ? "hidden" : ""}" id="price-block"><label for="price">預期售價（NT$）</label>
         <div class="row"><div class="input-suffix grow"><input id="price" class="input" type="number" inputmode="numeric" min="1" max="100000" value="${item.price || ""}" placeholder="Enter item value..."><span>NT$</span></div>
           <button type="button" class="btn ghost sm" id="sug">系統建議價</button></div>
@@ -330,9 +340,9 @@ export async function render(view, { id, query }) {
       if (!ans.usage_period) throw new Error("請選擇使用時間");
       if (ans.has_manual === null || ans.has_manual === undefined) throw new Error("請選擇是否有說明書");
       if (!ans.accessories) throw new Error("請選擇配件狀況");
-      if (elec && !ans.function_status) throw new Error("請選擇功能狀態");
+      if (!ans.function_status) throw new Error("請選擇功能測試狀態");
+      if (elec && ans.function_status === "not_applicable") throw new Error("電器請選擇測試正常、部分異常或尚未測試");
       const data = { ...ans };
-      if (!elec) delete data.function_status;
       if (ans.listing_type === "sell") {
         const p = parseInt($("#price").value, 10);
         if (!p || p <= 0) throw new Error("請輸入售價");
@@ -351,7 +361,7 @@ export async function render(view, { id, query }) {
       <div class="lrow" style="box-shadow:none;border:1px solid var(--line)">
         <div class="pic">${item.photos?.[0] ? `<img src="${esc(item.photos.find((p) => p.kind === "photo")?.url || "")}" alt="">` : icon("box")}</div>
         <div class="grow"><div class="ttl">${esc(item.title)}</div><div class="sub">${price(item)}・${esc(item.category?.name || "")}</div>
-          <div class="tiny muted">${item.dims.length ? `${item.dims.length}×${item.dims.width}×${item.dims.height} cm` : "尺寸由工作人員實測"}</div></div>
+          <div class="tiny muted">${item.dims.length ? `${item.dims.length}×${item.dims.width}×${item.dims.height} cm` : "尚未填寫尺寸"}</div></div>
       </div>
       <div class="field">
         <div class="row between"><label for="desc" style="margin:0">Briefly describe the usage and condition</label>
@@ -360,8 +370,10 @@ export async function render(view, { id, query }) {
         <div class="row between"><span class="tiny muted" id="src">${esc(label(copyInfo?.provider))}</span><span class="counter" id="cnt">${item.description.length}/300</span></div>
       </div>
       <label class="row small" style="align-items:flex-start"><input type="checkbox" id="ok" style="margin-top:4px">
-        <span>我已確認以上描述與商品實際狀況相符，沒有誇大或遺漏重要瑕疵。送出後商品會進入「待入庫品管」，下一步請預約地下室入庫時段。</span></label>
-    `, "Confirm upload 確認刊登");
+        <span>我已確認以上描述與商品實際狀況相符，沒有誇大或遺漏重要瑕疵。按下 Submit for Review 後，商品會交由審核人員人工審核；審核通過後才會公開在 Marketplace，並產生專屬的入庫 QR Code。</span></label>
+      <div class="field"><label for="note">給審核員的補充說明（選填）</label>
+        <textarea id="note" class="textarea" maxlength="500" style="min-height:60px" placeholder="例如：已補上背面照片、尺寸已重新測量"></textarea></div>
+    `, item.status === "revision_requested" ? "重新送出審核 Resubmit" : "Submit for Review 送出審核");
     bindCommon();
     const $ = (s) => view.querySelector(s);
     $("#desc").addEventListener("input", () => {
@@ -383,9 +395,9 @@ export async function render(view, { id, query }) {
       if (!text) throw new Error("請輸入或生成商品描述");
       if (!$("#ok").checked) throw new Error("請勾選確認描述內容");
       await save({ description: text, description_confirmed: true });
-      await post(`/api/seller/items/${item.id}/submit`);
-      toast("刊登已送出，請預約入庫時段");
-      navigate(`storage/${item.id}`);
+      await post(`/api/seller/items/${item.id}/submit`, { note: $("#note").value.trim() });
+      toast("已送出審核");
+      navigate(`listing/${item.id}?new=1`);
     }));
   }
 
@@ -405,7 +417,8 @@ function renderTypePicker(view) {
       <div class="card-title">上架前清點提醒</div>
       <ul class="small muted" style="margin:0;padding-left:18px">
         <li>清潔商品，電器請準備好電源線與配件</li><li>拍照時光線充足，瑕疵處請另外拍一張</li>
-        <li>送出後需預約退宿週地下室入庫時段（週一至週五 12:00–13:00）</li></ul>
+        <li>送出後由審核人員人工審核；審核通過後商品才會公開，並產生專屬入庫 QR Code</li>
+        <li>不需預約時段：審核通過後帶著商品到倉庫入口掃描 QR Code 報到即可</li></ul>
     </div>`;
   view.querySelectorAll("[data-t]").forEach((b) => b.addEventListener("click", () => run(b, async () => {
     const it = await post("/api/seller/items", { listing_type: b.dataset.t });

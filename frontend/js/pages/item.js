@@ -1,7 +1,7 @@
 import { get, session } from "../api.js";
 import { hasRole, navigate } from "../app.js";
 import { ACCESSORIES, CAT_ICON, dimsSourceText, FUNC_LABEL, FUNC_STATUS, GRADE_LABEL, USAGE, dims, esc, funcBadge, gradeBadge,
-  icon, locationText, price, stars, statusBadge } from "../ui.js";
+  icon, locationText, price, stars, statusBadge, stockBadge } from "../ui.js";
 
 export async function render(view, { id }) {
   const it = await get(`/api/items/${id}`);
@@ -15,7 +15,7 @@ export async function render(view, { id }) {
 
   view.className = "view has-actionbar";
   view.innerHTML = `
-    <div class="row between"><button class="back" onclick="history.back()">${icon("chevL")} 返回</button>${statusBadge(it.status)}</div>
+    <div class="row between"><button class="back" onclick="history.back()">${icon("chevL")} 返回</button><span class="badges">${statusBadge(it.status)}${stockBadge(it.stock_state)}</span></div>
     <div class="detail">
       <div>
         <div class="gallery" id="gal"></div>
@@ -40,6 +40,7 @@ export async function render(view, { id }) {
           <tr><th>存放位置</th><td>${icon("pin", "")
             .replace("<svg", '<svg style="width:15px;height:15px;vertical-align:-2px"')} ${esc(locationText(it.location))}</td></tr>
         </table>
+        ${["not_received", "arrived", "stored_pending_qc"].includes(it.stock_state) ? `<div class="notice warn small">此商品已通過上架審核，但${it.stock_state === "stored_pending_qc" ? "仍在等待工作人員品管" : "賣家尚未送到倉庫"}。可以先預訂；商品入庫並通過品管後才能取貨，若品管未通過，預訂會自動取消並退款。</div>` : ""}
         <div class="card flat" style="background:var(--surface)">
           <div class="row">${icon("info").replace("<svg", '<svg style="width:20px;height:20px;flex:none;color:var(--primary)"')}
             <div class="small">本商品由 NCCU Dorm Market 倉庫統一保管，不提供面交。預訂後請於 <strong>Open Day</strong> 憑 QR Code 現場驗收取貨。</div></div>
@@ -62,7 +63,7 @@ export async function render(view, { id }) {
   drawGal();
 
   const ab = view.querySelector("#ab");
-  if (it.status === "available" && !it.is_owner) {
+  if (["listed", "stored", "available"].includes(it.status) && !it.is_owner) {
     ab.innerHTML = `<button id="rsv">RESERVE ONLINE 線上預訂</button>`;
     ab.querySelector("#rsv").addEventListener("click", () => {
       if (!session.user) { try { sessionStorage.setItem("dx_next", `reserve/${it.id}`); } catch {} navigate("login"); return; }

@@ -10,10 +10,11 @@ from .. import state_machine as sm
 from ..auth import ROLES, is_allowed_email, normalize_email, require_role, user_out
 from ..config import TAIPEI
 from ..database import get_db
-from ..models import (AuditLog, Category, DropoffAppointment, DropoffSlot, Inspection, Item, ItemStatus as S,
+from ..models import (AuditLog, Category, Inspection, Item, ItemStatus as S,
                       MockPayment, Notification, OpenDaySlot, Reservation, ResStatus, StorageSlot, User, ReminderLog)
-from ..serializers import (dropoff_slot_out, dt, inspection_out, item_out, openday_slot_out, reservation_out, slot_out)
-from ..services import ai_status, dropoffs as dropoff_svc, payments as pay_svc, reservations as res_svc
+from ..serializers import (dt, inspection_out, item_out, openday_slot_out, reservation_out, slot_out)
+from ..services import ai_status, checkin, payments as pay_svc, reservations as res_svc
+from ..services import review as review_svc
 from ..services.reminders import run_reminders
 from ..settings_store import SETTING_SPECS, all_settings, set_setting
 
@@ -207,51 +208,7 @@ def toggle_slot(sid: int, active: bool, user: User = Depends(admin_only), db: Se
     return {"ok": True}
 
 
-# ---------- 入庫時段（退宿週 週一至週五 12:00–13:00） ----------
-class DropoffWeek(BaseModel):
-    week_start: date_cls
-    dorm_areas: list[Literal["山上", "山下"]] = ["山上", "山下"]
-    start_time: str = "12:00"
-    end_time: str = "13:00"
-    capacity: int = Field(default=30, ge=1, le=500)
-    locations: dict[str, str] = {}
-
-
-@router.get("/dropoff-slots")
-def list_dropoff(user: User = Depends(admin_only), db: Session = Depends(get_db)):
-    used = dict(db.execute(select(DropoffAppointment.slot_id, func.count())
-                           .where(DropoffAppointment.status.in_(["booked", "checked_in"])).group_by(DropoffAppointment.slot_id)).all())
-    return [{**dropoff_slot_out(s), "booked": used.get(s.id, 0)}
-            for s in db.scalars(select(DropoffSlot).order_by(DropoffSlot.date, DropoffSlot.dorm_area))]
-
-
-@router.post("/dropoff-slots/week")
-def gen_week(body: DropoffWeek, user: User = Depends(admin_only), db: Session = Depends(get_db)):
-    if body.week_start.weekday() != 0:
-        raise HTTPException(400, "請選擇退宿週的星期一")
-    created = 0
-    for i in range(5):  # 週一至週五
-        d = body.week_start + timedelta(days=i)
-        for area in body.dorm_areas:
-            if db.scalar(select(DropoffSlot).where(DropoffSlot.date == d, DropoffSlot.dorm_area == area,
-                                                   DropoffSlot.start_time == body.start_time)):
-                continue
-            db.add(DropoffSlot(dorm_area=area, date=d, start_time=body.start_time, end_time=body.end_time,
-                               capacity=body.capacity, location=body.locations.get(area, f"{area}宿舍地下室")))
-            created += 1
-    db.commit()
-    return {"created": created}
-
-
-class DropoffSlotBody(BaseModel):
-    dorm_area: Literal["山上", "山下"]
-    date: date_cls
-    start_time: str = Field(pattern=r"^\d{2}:\d{2}$")
-    end_time: str = Field(pattern=r"^\d{2}:\d{2}$")
-    capacity: int = Field(default=30, ge=1, le=500)
-    location: str = Field(default="", max_length=100)
-
-
+# ---------- 時段共用 ----------
 class SlotPatch(BaseModel):
     date: Optional[date_cls] = None
     start_time: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
@@ -270,56 +227,6 @@ def _apply_slot_patch(s, body: SlotPatch, booked: int) -> None:
         raise HTTPException(400, "結束時間需晚於開始時間")
     for k, v in body.model_dump(exclude_none=True).items():
         setattr(s, k, v)
-
-
-@router.post("/dropoff-slots")
-def add_dropoff(body: DropoffSlotBody, user: User = Depends(admin_only), db: Session = Depends(get_db)):
-    if body.end_time <= body.start_time:
-        raise HTTPException(400, "結束時間需晚於開始時間")
-    s = DropoffSlot(dorm_area=body.dorm_area, date=body.date, start_time=body.start_time, end_time=body.end_time,
-                    capacity=body.capacity, location=body.location or f"{body.dorm_area}宿舍地下室")
-    db.add(s)
-    sm.log(db, user, "dropoff_slot_create", detail=f"{body.date} {body.start_time} {body.dorm_area}")
-    db.commit()
-    return {**dropoff_slot_out(s), "booked": 0}
-
-
-@router.patch("/dropoff-slots/{sid}")
-def edit_dropoff(sid: int, body: SlotPatch, user: User = Depends(admin_only), db: Session = Depends(get_db)):
-    s = db.scalar(select(DropoffSlot).where(DropoffSlot.id == sid).with_for_update())
-    if not s:
-        raise HTTPException(404, "時段不存在")
-    booked = db.scalar(select(func.count()).select_from(DropoffAppointment).where(
-        DropoffAppointment.slot_id == sid, DropoffAppointment.status.in_(["booked", "checked_in"]))) or 0
-    before = (s.date, s.start_time, s.end_time, s.location)
-    _apply_slot_patch(s, body, booked)
-    sm.log(db, user, "dropoff_slot_update", detail=f"slot {sid}: {body.model_dump(exclude_none=True)}")
-    if (s.date, s.start_time, s.end_time, s.location) != before:  # 通知已預約此時段的賣家
-        for a in db.scalars(select(DropoffAppointment).where(DropoffAppointment.slot_id == sid,
-                                                              DropoffAppointment.status == "booked")):
-            db.add(Notification(user_id=a.seller_id, title="入庫時段已變更",
-                                body=f"「{a.item.title}」的入庫時段改為 {s.date:%m/%d} {s.start_time}–{s.end_time}。"))
-    db.commit()
-    return {**dropoff_slot_out(s), "booked": booked}
-
-
-@router.delete("/dropoff-slots/{sid}")
-def del_dropoff(sid: int, user: User = Depends(admin_only), db: Session = Depends(get_db)):
-    s = db.get(DropoffSlot, sid)
-    if not s:
-        raise HTTPException(404, "時段不存在")
-    if db.scalar(select(DropoffAppointment.id).where(DropoffAppointment.slot_id == sid, DropoffAppointment.status != "cancelled")):
-        raise HTTPException(409, "已有預約，無法刪除")
-    db.delete(s)
-    db.commit()
-    return {"ok": True}
-
-
-@router.get("/dropoff-appointments")
-def list_appointments(user: User = Depends(admin_only), db: Session = Depends(get_db)):
-    rows = db.scalars(select(DropoffAppointment).order_by(DropoffAppointment.id.desc()).limit(300)).all()
-    return [{"id": a.id, "status": a.status, "slot": dropoff_slot_out(a.slot), "item_id": a.item_id,
-             "item_title": a.item.title, "seller": a.item.seller.email, "checked_in_at": dt(a.checked_in_at)} for a in rows]
 
 
 # ---------- Open Day 時段 ----------
@@ -411,10 +318,12 @@ def set_status(item_id: int, body: StatusBody, user: User = Depends(admin_only),
         raise HTTPException(404, "找不到商品")
     if item.status == S.RESERVED:
         raise HTTPException(409, "已預訂商品請從訂單管理取消或標記未取貨")
+    if body.to == S.CANCELLED and item.status == S.PENDING_REVIEW:
+        review_svc.close_pending(db, item, "admin", user, body.reason or "管理員取消")
     sm.transition(db, item, body.to, user, "admin", body.reason or "admin action")
     if body.to == S.CANCELLED:
-        # 同步作廢尚未報到的入庫預約與 QR Code，釋放時段名額與儲位
-        dropoff_svc.cancel_open_appointment(db, item)
+        # 同步作廢入庫 QR Code；若商品在倉庫中，庫存紀錄已在狀態轉換時標記 released，儲位釋出
+        checkin.revoke(db, item.id)
         item.storage_slot_id = None
         db.add(Notification(user_id=item.seller_id, title="商品已由管理員取消",
                             body=f"「{item.title}」已取消。{body.reason}".strip()))

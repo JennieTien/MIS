@@ -6,9 +6,10 @@ from sqlalchemy.orm import Session
 
 from ..auth import get_current_user, get_current_user_optional, has_role
 from ..database import get_db
-from ..models import (Category, Item, ItemStatus as S, Notification, OpenDaySlot, Reservation, ResStatus, User)
+from ..models import (Category, Item, ItemStatus as S, Notification, OpenDaySlot, Reservation, ResStatus, User,
+                      WarehouseInventory)
 from ..serializers import dt, item_out, openday_slot_out, reservation_out
-from ..services import dropoffs as dropoff_svc, payments
+from ..services import timeslots, payments
 from ..settings_store import all_settings
 
 router = APIRouter(prefix="/api", tags=["public"])
@@ -18,6 +19,7 @@ router = APIRouter(prefix="/api", tags=["public"])
 def overview(db: Session = Depends(get_db)):
     s = all_settings(db)
     counts = dict(db.execute(select(Item.status, func.count()).group_by(Item.status)).all())
+    stocked = _in_stock_count(db)
     slots = db.scalars(select(OpenDaySlot).order_by(OpenDaySlot.date, OpenDaySlot.start_time)).all()
     return {
         "move_out_date": s["move_out_date"], "semester_start_date": s["semester_start_date"],
@@ -25,10 +27,17 @@ def overview(db: Session = Depends(get_db)):
         "open_day": {"name": s["open_day_name"], "location": s["open_day_location"],
                      "slots": [openday_slot_out(x) for x in slots]},
         "no_show_rule": s["no_show_rule"],
-        "warehouse": {"in_stock": sum(counts.get(k, 0) for k in S.IN_WAREHOUSE),
-                      "available": counts.get(S.AVAILABLE, 0), "reserved": counts.get(S.RESERVED, 0),
+        # in_stock：實際在倉庫中的件數（庫存紀錄）；available：目前可以預訂的件數（含審核通過、尚未入庫）
+        "warehouse": {"in_stock": stocked,
+                      "available": sum(counts.get(k, 0) for k in S.RESERVABLE), "reserved": counts.get(S.RESERVED, 0),
+                      "awaiting_checkin": counts.get(S.LISTED, 0),
                       "completed": counts.get(S.SOLD, 0) + counts.get(S.PICKED_UP, 0)},
     }
+
+
+def _in_stock_count(db: Session) -> int:
+    return db.scalar(select(func.count()).select_from(WarehouseInventory)
+                     .where(WarehouseInventory.status == "in_stock")) or 0
 
 
 @router.get("/categories")
@@ -41,11 +50,12 @@ def categories(db: Session = Depends(get_db)):
 @router.get("/items")
 def list_items(q: Optional[str] = None, category: Optional[str] = None, section: Optional[str] = None, grade: Optional[str] = None,
                listing_type: Optional[str] = None, min_price: Optional[int] = None, max_price: Optional[int] = None,
-               status: Optional[str] = "available", function_test: Optional[str] = None,
+               status: Optional[str] = None, function_test: Optional[str] = None,
                max_length: Optional[float] = None, max_width: Optional[float] = None, max_height: Optional[float] = None,
                sort: str = "new", db: Session = Depends(get_db), viewer: User | None = Depends(get_current_user_optional)):
     stmt = select(Item).join(Category, isouter=True)
-    statuses = [x for x in (status or "available").split(",") if x in S.PUBLIC] or [S.AVAILABLE]
+    # 只會列出公開狀態；Pending Review／Revision Requested／Review Rejected／草稿永遠不會出現在 Marketplace
+    statuses = [x for x in (status or "").split(",") if x in S.PUBLIC] or sorted(S.RESERVABLE)
     stmt = stmt.where(Item.status.in_(statuses))
     if q:
         like = f"%{q.strip()}%"
@@ -67,7 +77,7 @@ def list_items(q: Optional[str] = None, category: Optional[str] = None, section:
     for col, val in ((Item.length_cm, max_length), (Item.width_cm, max_width), (Item.height_cm, max_height)):
         if val is not None:
             stmt = stmt.where(col <= val)
-    order = {"new": Item.stored_at.desc(), "price_asc": Item.price.asc(), "price_desc": Item.price.desc()}.get(sort, Item.id.desc())
+    order = {"new": func.coalesce(Item.listed_at, Item.stored_at, Item.created_at).desc(), "price_asc": Item.price.asc(), "price_desc": Item.price.desc()}.get(sort, Item.id.desc())
     items = db.scalars(stmt.order_by(order, Item.id.desc()).limit(200)).all()
     return [item_out(db, i, viewer) for i in items]
 
@@ -102,7 +112,7 @@ def _slots_with_usage(db: Session) -> list[dict]:
     slots = db.scalars(select(OpenDaySlot).order_by(OpenDaySlot.date, OpenDaySlot.start_time)).all()
     used = dict(db.execute(select(Reservation.pickup_slot_id, func.count()).where(Reservation.status.in_(ResStatus.OPEN))
                            .group_by(Reservation.pickup_slot_id)).all())
-    return [{**openday_slot_out(s), "booked": used.get(s.id, 0), "ended": dropoff_svc.slot_ended(s)} for s in slots]
+    return [{**openday_slot_out(s), "booked": used.get(s.id, 0), "ended": timeslots.slot_ended(s)} for s in slots]
 
 
 @router.get("/openday/slots")
@@ -116,7 +126,7 @@ def openday_event(db: Session = Depends(get_db)):
     s = all_settings(db)
     slots = _slots_with_usage(db)
     rows = db.execute(select(Item.listing_type, Item.status, func.count())
-                      .where(Item.status.in_([S.AVAILABLE, S.RESERVED, S.STORED]))
+                      .where(Item.status.in_(list(S.RESERVABLE | {S.RESERVED})))
                       .group_by(Item.listing_type, Item.status)).all()
 
     def c(lt=None, st=None):
@@ -130,8 +140,9 @@ def openday_event(db: Session = Depends(get_db)):
         "dates": sorted({x["date"] for x in slots}),
         "slots": slots,
         "capacity": {"total": sum(x["capacity"] for x in upcoming), "booked": sum(x["booked"] for x in upcoming)},
-        "stock": {"available": c(st=S.AVAILABLE), "reserved": c(st=S.RESERVED),
-                  "in_warehouse": c(), "donation_available": c("donate", S.AVAILABLE)},
+        "stock": {"available": sum(c(st=x) for x in S.RESERVABLE), "reserved": c(st=S.RESERVED),
+                  "in_warehouse": _in_stock_count(db), "on_site_now": c(st=S.AVAILABLE),
+                  "donation_available": sum(c("donate", x) for x in S.RESERVABLE)},
     }
 
 

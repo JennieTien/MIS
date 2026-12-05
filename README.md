@@ -1,6 +1,6 @@
 # NCCU Dorm Market
 
-政大住宿生專屬的宿舍二手物循環媒合平台。退宿前 AI 輔助上架 → 預約地下室入庫 → 工作人員品管 → 正式上架；買家線上預訂 → 預約 Open Day → 開學現場驗收取貨。**本平台不提供面交。**
+政大住宿生專屬的宿舍二手物循環媒合平台。退宿前 AI 輔助填寫商品資料 → 送出審核 → 商品審核員人工核准（商品公開、產生入庫 QR Code）→ 到地下室倉庫掃描報到入庫 → 工作人員品管；買家線上預訂 → 選擇 Open Day 時段 → 開學現場驗收取貨。**本平台不提供面交。**
 
 ## 技術架構
 
@@ -26,7 +26,23 @@ python -m uvicorn backend.main:app --reload --port 8000
 | Seller + Buyer | seller.demo@g.nccu.edu.tw |
 | Buyer + Seller | buyer.demo@g.nccu.edu.tw |
 
-登入方式：輸入政大信箱 → 收 6 位數驗證碼 → 登入，不需要密碼。Dev 模式下（未設定 `SMTP_HOST`），驗證碼會印在後端 log，並在登入頁以「Dev 模式」標示顯示。任何 `@g.nccu.edu.tw` 信箱第一次登入時，會自動建立 Buyer + Seller 帳號。正式寄信設定見 `SMTP_SETUP.md`。
+登入方式：輸入政大信箱 → 收 6 位數驗證碼 → 登入，不需要密碼。商品審核員不使用政大信箱登入，見下方「商品審核員（Reviewer）」。Dev 模式下（未設定 `SMTP_HOST`），驗證碼會印在後端 log，並在登入頁以「Dev 模式」標示顯示。任何 `@g.nccu.edu.tw` 信箱第一次登入時，會自動建立 Buyer + Seller 帳號。正式寄信設定見 `SMTP_SETUP.md`。
+
+### 商品審核員（Reviewer）
+
+Reviewer 是獨立角色：所有負責商品審核的工作人員共用一組帳號密碼，由系統管理者以環境變數設定，伺服器只保存密碼的 PBKDF2 雜湊。
+
+```bash
+python -m backend.reviewer_auth          # 輸入密碼（至少 12 字元），印出 DX_REVIEWER_PASSWORD_HASH
+export DX_REVIEWER_USERNAME=reviewer
+export DX_REVIEWER_PASSWORD_HASH='pbkdf2_sha256$...'   # 保留單引號
+# 開啟 http://localhost:8000/#/review/login
+```
+
+- 沒有設定 `DX_REVIEWER_PASSWORD_HASH` 時，審核登入停用（回傳 503）。
+- 登入後是 HttpOnly、SameSite=Strict 的 Session Cookie（只送往 `/api/reviewer`）；更換帳號或密碼後，所有既有 Session 立即失效。
+- 審核員只能使用審核功能（待審清單、核准、拒絕、要求補件、私訊、審核紀錄），不能刊登、預訂、交易或修改系統設定；一般使用者（含 Admin）也不能使用審核 API。
+- 審核紀錄只記錄共用帳號名稱，不代表個別操作人員。
 
 ## 環境變數
 
@@ -41,32 +57,38 @@ python -m uvicorn backend.main:app --reload --port 8000
 | `DX_DATA_DIR` | `./data` | 資料庫與上傳檔案的位置 |
 | `DX_REMINDER_INTERVAL_MIN` | `60` | 自動提醒的檢查間隔（分鐘）；`0` 表示只由 Admin 手動執行 |
 | `DX_DATABASE_URL`（或 `DATABASE_URL`） | SQLite | 例：`postgresql://user:pass@host:5432/dbname`，設定後改用 PostgreSQL |
+| `DX_REVIEWER_USERNAME` | `reviewer` | 商品審核員共用帳號 |
+| `DX_REVIEWER_PASSWORD_HASH` | — | 審核密碼的雜湊（`python -m backend.reviewer_auth` 產生）；未設定時審核登入停用 |
+| `DX_COOKIE_SECURE` | `0` | `1`：審核 Session Cookie 只透過 HTTPS 傳送（正式環境請設定） |
 
 ## 商品狀態機（`backend/state_machine.py`）
 
 ```
-Draft → Pending Inspection → Stored → Available → Reserved → Sold（出售）/ Picked Up（捐贈）
-                         ↘ Rejected → Donation
-任何進行中狀態 → Cancelled（依角色限制）
+Draft → Pending Review ─(Reviewer 核准)→ Listed＝Approved / Awaiting Check-in → Stored → Available → Reserved → Sold / Picked Up
+            │  ↑                                   （公開、可預訂、產生入庫 QR）     （已入庫）   （品管通過）
+            │  └─ Revision Requested（賣家修改後重新送審）
+            └──→ Review Rejected（不同意上架）
+Stored ─(品管未通過)→ Rejected → Donation；任何進行中狀態 → Cancelled（依角色限制）
 ```
 
 | 轉換 | 誰可以做 | 條件 |
 |---|---|---|
-| Draft → Pending Inspection | 賣家本人 | 名稱、類別、照片、售價、外觀自評、已確認描述 |
-| Pending → Draft / Cancelled | 賣家本人 | 尚未入庫報到 |
-| Pending → Stored → Available | Staff | 已掃描入庫 QR、人工品管通過、已分配儲位 |
-| Pending → Rejected | Staff | 品管未通過 |
-| Available → Reserved | 買家（後端原子性鎖定） | 未達每人上限、不是自己的商品 |
-| Reserved → Available | 買家取消 / Admin 標記未取貨 | 尚未交付 |
-| Reserved → Sold / Picked Up | 買家確認收貨 | Staff 已核銷取貨 QR 並交付 |
-| Rejected → Donation | 賣家 / Staff / Admin | — |
+| Draft → Pending Review | 賣家本人 | 名稱、類別、照片、描述（已確認）、售價、尺寸、使用時間、外觀狀況、功能測試狀態 |
+| Pending Review → Listed | **只有 Reviewer** | 仍是待審核；同時產生入庫 QR Code |
+| Pending Review → Review Rejected / Revision Requested | 只有 Reviewer | 必須填寫原因 |
+| Revision Requested → Pending Review | 賣家本人 | 修改後重新送審 |
+| Listed → Stored → Available | Staff | 已掃描入庫 QR、確認放入儲位、人工品管通過 |
+| Listed / Stored / Available → Reserved | 買家（後端原子性鎖定） | 未達每人上限、不是自己的商品；現場登記只限 Available |
+| Reserved → Listed / Stored / Available | 買家取消 / Admin 標記未取貨 | 依實際庫存決定回到哪個狀態 |
+| Reserved → Sold / Picked Up | 買家確認收貨 | 已入庫、品管通過、Staff 已核銷取貨 QR 並交付 |
+| Stored / Reserved → Rejected | Staff | 品管未通過（已預訂者自動取消並模擬退款） |
 
-每次轉換都會寫入 `audit_logs`。
+**商品狀態與庫存狀態分開**：審核通過即可預訂，但「是否已入庫、是否通過品管」由 `warehouse_inventory` 與品管紀錄判斷（API 的 `stock_state`），不從商品狀態推斷。每次轉換都會寫入 `audit_logs`，審核動作另寫入 `review_history`。
 
 ## 預訂的防重複機制
 
 1. 每個交易以 `BEGIN IMMEDIATE` 開始，同一時間只有一個寫入交易
-2. `UPDATE items SET status='reserved' WHERE id=? AND status='available'`，影響筆數不是 1 就拒絕
+2. `UPDATE items SET status='reserved' WHERE id=? AND status=<剛讀到的可預訂狀態>`，影響筆數不是 1 就拒絕
 3. 資料庫部分唯一索引：同一件商品只能有一筆 `active / handed_over` 預訂
 4. 每人預訂上限（`reservation_limit`，Admin 可調整）在同一個交易中由後端檢查
 
@@ -93,12 +115,13 @@ backend/
   models.py          資料表
   state_machine.py   商品狀態機
   auth.py            政大信箱驗證、token、角色
+  reviewer_auth.py   商品審核員共用帳號登入、Session Cookie、密碼雜湊工具
   settings_store.py  系統設定（日期、上限…，存在資料庫）
   serializers.py     API 輸出格式（含儲位公開規則）
   seed.py            初始資料
-  services/          qr, reservations, ai_vision, ai_copywriter, mailer
+  services/          review（人工審核與私訊）, checkin, qr, reservations, ai_vision, ai_copywriter, mailer
   export_schema.py   產生 docs/schema_postgres.sql
-  routers/           auth_routes, public, seller, buyer, staff, admin
+  routers/           auth_routes, public, seller, buyer, staff, warehouse, admin, reviewer
 frontend/
   index.html, css/style.css
   js/app.js（路由）, api.js, ui.js, ar.js, pages/*.js（12 個主要頁面 + 個人頁、通知）

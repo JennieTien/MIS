@@ -1,6 +1,6 @@
 import threading
 
-from conftest import login, png_bytes
+from conftest import login, png_bytes, publish
 
 
 # ---------- 登入與角色權限 ----------
@@ -21,14 +21,15 @@ def test_role_permissions(client, H):
     assert client.get("/api/seller/items").status_code == 401
     # Buyer/Seller 不能進 Staff 與 Admin
     for who in ("buyer", "seller"):
-        assert client.get("/api/staff/dropoffs", headers=H[who]).status_code == 403
+        assert client.get("/api/warehouse/checkins", headers=H[who]).status_code == 403
+        assert client.post("/api/warehouse/scan", json={"code": "x"}, headers=H[who]).status_code == 403
         assert client.get("/api/admin/settings", headers=H[who]).status_code == 403
     # Staff 不能進 Admin、不能上架或預訂（沒有 seller/buyer 角色）
     assert client.get("/api/admin/settings", headers=H["staff"]).status_code == 403
     assert client.post("/api/seller/items", json={}, headers=H["staff"]).status_code == 403
     assert client.post("/api/buyer/reservations", json={"item_id": 1}, headers=H["staff"]).status_code == 403
     # Admin 可以進所有後台
-    assert client.get("/api/staff/dropoffs", headers=H["admin"]).status_code == 200
+    assert client.get("/api/warehouse/checkins", headers=H["admin"]).status_code == 200
     assert client.get("/api/admin/settings", headers=H["admin"]).status_code == 200
     # 新註冊的學生預設是 buyer + seller
     me = client.get("/api/auth/me", headers=H["buyer2"]).json()
@@ -70,42 +71,36 @@ def test_full_flow(client, H):
     d = client.post(f"/api/seller/items/{iid}/ai/describe", headers=H["seller"]).json()
     assert "測試電風扇" in d["text"] and "工作人員測試" in d["text"]
 
-    # 未確認描述不能送出
-    assert client.post(f"/api/seller/items/{iid}/submit", headers=H["seller"]).status_code == 400
+    # 未確認描述不能上架
+    assert publish(client, iid, H["seller"]).status_code == 400
     client.patch(f"/api/seller/items/{iid}", headers=H["seller"], json={"description_confirmed": True})
-    r = client.post(f"/api/seller/items/{iid}/submit", headers=H["seller"])
-    assert r.status_code == 200 and r.json()["status"] == "pending_inspection"
+    r = publish(client, iid, H["seller"])
+    assert r.status_code == 200 and r.json()["item"]["status"] == "listed"
+    code = r.json()["qr"]["code"]
+    assert r.json()["qr"]["image"].startswith("data:image/png")
 
-    # 待品管商品不會出現在 Marketplace，其他人也看不到
-    assert iid not in [i["id"] for i in client.get("/api/items").json()]
-    assert client.get(f"/api/items/{iid}", headers=H["buyer"]).status_code == 404
+    # 審核通過（Listed = Approved / Awaiting Check-in）會公開在 Marketplace，但庫存狀態清楚標示「尚未入庫」
+    pub = next(i for i in client.get("/api/items").json() if i["id"] == iid)
+    assert pub["status"] == "listed" and pub["stock_state"] == "not_received"
+    assert client.get(f"/api/items/{iid}", headers=H["buyer"]).status_code == 200
 
-    # 預約入庫 → QR Code
-    slots = client.get("/api/seller/dropoff-slots?dorm_area=山下", headers=H["seller"]).json()
-    r = client.post("/api/seller/appointments", headers=H["seller"], json={"item_id": iid, "slot_id": slots[0]["id"]})
-    assert r.status_code == 200, r.text
-    appt = r.json()["appointment"]
-    code = appt["qr"]["code"]
-    assert appt["qr"]["image"].startswith("data:image/png")
-    assert r.json()["item"]["planned_location"]["zone"] == "山下"
+    # Staff：未入庫不能品管
+    body = {"length_cm": 41, "width_cm": 40, "height_cm": 112, "function_test": "passed", "grade": "A", "result": "pass"}
+    assert client.post(f"/api/staff/items/{iid}/inspection", headers=H["staff"], json=body).status_code == 409
 
-    # Staff：未報到不能品管
-    free = [s for s in client.get("/api/staff/storage-slots?zone=山下", headers=H["staff"]).json()
-            if not s["item_id"] and not s["planned_item_id"]]
-    body = {"length_cm": 41, "width_cm": 40, "height_cm": 112, "function_test": "passed", "grade": "A",
-            "result": "pass", "storage_slot_id": free[0]["id"]}
-    assert client.post(f"/api/staff/items/{iid}/inspection", headers=H["staff"], json=body).status_code == 400
-
-    # Staff：掃描 + 報到；同一張 QR 不能再用
-    scan = client.post("/api/staff/scan", headers=H["staff"], json={"code": code}).json()
-    assert scan["purpose"] == "dropoff" and scan["item"]["id"] == iid
-    assert client.post(f"/api/staff/dropoffs/{appt['id']}/check-in", headers=H["staff"], json={"code": code}).status_code == 200
-    assert client.post(f"/api/staff/dropoffs/{appt['id']}/check-in", headers=H["staff"], json={"code": code}).status_code == 409
+    # 倉庫入口掃描報到（閘門開啟）；同一張 QR 不能再用
+    scan = client.post("/api/warehouse/scan", headers=H["staff"], json={"code": code})
+    assert scan.status_code == 200 and scan.json()["gate"]["opened"] is True and scan.json()["gate"]["is_mock"] is True
+    rec = scan.json()["record"]
+    assert client.post("/api/warehouse/scan", headers=H["staff"], json={"code": code}).status_code == 409
 
     # 賣家報到後不能撤回
-    assert client.post(f"/api/seller/items/{iid}/withdraw", headers=H["seller"]).status_code == 400
+    assert client.post(f"/api/seller/items/{iid}/withdraw", headers=H["seller"]).status_code == 409
 
-    # 品管通過 → Available
+    # 工作人員確認放入儲位 → Stored；品管通過 → Available
+    free = [s for s in client.get("/api/staff/storage-slots?zone=山下", headers=H["staff"]).json() if not s["item_id"]]
+    r = client.post(f"/api/warehouse/checkins/{rec['id']}/confirm", headers=H["staff"], json={"storage_slot_id": free[0]["id"]})
+    assert r.status_code == 200 and r.json()["item"]["status"] == "stored"
     r = client.post(f"/api/staff/items/{iid}/inspection", headers=H["staff"], json=body)
     assert r.status_code == 200, r.text
     item = r.json()["item"]
@@ -159,7 +154,7 @@ def test_full_flow(client, H):
 
 def test_reservation_limit_and_cancel(client, H):
     h = login(client, "limit.test@g.nccu.edu.tw")
-    avail = [i["id"] for i in client.get("/api/items").json()]
+    avail = [i["id"] for i in client.get("/api/items?status=available").json()]
     assert len(avail) >= 4
     ids = []
     for iid in avail[:3]:
@@ -220,10 +215,11 @@ def test_rejected_then_donation(client, H):
     iid = _create_listing(client, H["seller"], title="壞掉的除濕機", slug="dehumidifier", price=300)
     client.post(f"/api/seller/items/{iid}/ai/describe", headers=H["seller"])
     client.patch(f"/api/seller/items/{iid}", headers=H["seller"], json={"description_confirmed": True})
-    assert client.post(f"/api/seller/items/{iid}/submit", headers=H["seller"]).status_code == 200
-    slots = client.get("/api/seller/dropoff-slots?dorm_area=山上", headers=H["seller"]).json()
-    appt = client.post("/api/seller/appointments", headers=H["seller"], json={"item_id": iid, "slot_id": slots[0]["id"]}).json()["appointment"]
-    client.post(f"/api/staff/dropoffs/{appt['id']}/check-in", headers=H["staff"], json={"code": appt["qr"]["code"]})
+    code = publish(client, iid, H["seller"]).json()["qr"]["code"]
+    rec = client.post("/api/warehouse/scan", headers=H["staff"], json={"code": code}).json()["record"]
+    slot = next(s for s in client.get("/api/staff/storage-slots", headers=H["staff"]).json() if not s["item_id"])
+    assert client.post(f"/api/warehouse/checkins/{rec['id']}/confirm", headers=H["staff"],
+                       json={"storage_slot_id": slot["id"]}).status_code == 200
     # 電器不能標成「不適用」
     bad = {"function_test": "not_applicable", "result": "fail"}
     assert client.post(f"/api/staff/items/{iid}/inspection", headers=H["staff"], json=bad).status_code == 400

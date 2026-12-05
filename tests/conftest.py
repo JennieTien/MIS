@@ -18,6 +18,37 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from fastapi.testclient import TestClient  # noqa: E402
 
 from backend.main import app  # noqa: E402
+from backend.reviewer_auth import hash_password  # noqa: E402
+
+# 測試用的審核員共用帳號：只在測試程序的環境變數中，密碼以雜湊設定（與正式環境相同的方式）
+REVIEWER_USER, REVIEWER_PASS = "reviewer", "test-reviewer-pass-123"
+os.environ["DX_REVIEWER_USERNAME"] = REVIEWER_USER
+os.environ["DX_REVIEWER_PASSWORD_HASH"] = hash_password(REVIEWER_PASS, iterations=1000)
+XHR = {"X-Requested-With": "XMLHttpRequest"}
+
+_reviewer_client: TestClient | None = None
+
+
+def reviewer_client() -> TestClient:
+    """已登入的審核員瀏覽器（獨立的 Cookie Jar，與一般使用者的 client 分開）。"""
+    global _reviewer_client
+    if _reviewer_client is None:
+        _reviewer_client = TestClient(app)
+        r = _reviewer_client.post("/api/reviewer/login", headers=XHR,
+                                  json={"username": REVIEWER_USER, "password": REVIEWER_PASS})
+        assert r.status_code == 200, r.text
+    return _reviewer_client
+
+
+def publish(client, iid, h):
+    """賣家 Submit for Review → 審核員 Approve → 回傳賣家看到的 {item, qr}（與舊版 publish 回應相同格式）。
+    送審失敗時直接回傳送審的回應（例如缺少必填欄位 400）。"""
+    r = client.post(f"/api/seller/items/{iid}/submit", headers=h)
+    if r.status_code != 200:
+        return r
+    a = reviewer_client().post(f"/api/reviewer/items/{iid}/approve", headers=XHR, json={})
+    assert a.status_code == 200, a.text
+    return client.get(f"/api/seller/items/{iid}/checkin", headers=h)
 
 
 @pytest.fixture(scope="session")

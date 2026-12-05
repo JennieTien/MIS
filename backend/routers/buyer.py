@@ -7,7 +7,7 @@ from ..auth import require_role
 from ..database import get_db
 from ..models import OpenDaySlot, Reservation, ResStatus, User
 from ..serializers import reservation_out
-from ..services import dropoffs as dropoff_svc, payments, reservations as svc
+from ..services import timeslots, payments, reservations as svc
 from ..settings_store import reservation_limit
 
 router = APIRouter(prefix="/api/buyer", tags=["buyer"])
@@ -65,7 +65,7 @@ def choose_slot(rid: int, body: SlotBody, user: User = Depends(buyer_only), db: 
     slot = db.scalar(select(OpenDaySlot).where(OpenDaySlot.id == body.slot_id).with_for_update())
     if not slot:
         raise HTTPException(404, "時段不存在")
-    if dropoff_svc.slot_ended(slot):
+    if timeslots.slot_ended(slot):
         raise HTTPException(400, "此時段已結束，請選擇其他時段")
     if r.pickup_slot_id != slot.id:
         booked = db.scalar(select(func.count()).select_from(Reservation).where(

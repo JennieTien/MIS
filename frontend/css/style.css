@@ -203,6 +203,7 @@ h3 { font-size: 17px; }
 .notice { background: var(--surface-2); border-left: 3px solid var(--primary-soft); padding: 10px 14px; border-radius: 6px; font-size: 13.5px; color: var(--ink-2); }
 .notice.warn { border-color: var(--warn); background: var(--warn-tint); }
 .notice.demo { border-color: #C9A43A; background: #F7EFD6; color: #5F4A12; }
+.notice.bad { border-color: var(--bad); background: var(--bad-tint); }
 
 /* ---------- 商品卡片 ---------- */
 .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
@@ -298,6 +299,7 @@ h3 { font-size: 17px; }
 .slot.on { border-color: var(--primary); background: var(--primary-tint); }
 .slot:disabled { opacity: .45; cursor: not-allowed; }
 
+.btn svg { width: 18px; height: 18px; flex: none; }
 .success-mark { width: 64px; height: 64px; border-radius: 50%; background: var(--ok-tint); color: var(--ok); display: grid; place-items: center; margin: 8px auto 12px; }
 .success-mark svg { width: 34px; height: 34px; stroke-width: 2; }
 
@@ -428,3 +430,27 @@ table.data tr:last-child td { border-bottom: 0; }
 .steps li.done .n { background: var(--ok); }
 .steps li.now { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-tint, rgba(0,0,0,.05)); }
 .steps li.todo { opacity: .6; }
+
+/* 倉庫入口閘門（Mock Gate Demo：只是畫面示意） */
+.gate { position: relative; height: 120px; border-radius: var(--radius); background: var(--surface-2, #eef1f5); overflow: hidden; margin-top: 14px; border: 2px solid var(--line); transition: border-color .3s; }
+.gate-door { position: absolute; top: 0; bottom: 0; width: 50%; background: repeating-linear-gradient(90deg, #8a97a8 0 6px, #a9b4c2 6px 14px); transition: transform .6s ease; }
+.gate-door.l { left: 0; } .gate-door.r { right: 0; }
+.gate.open { border-color: var(--ok); } .gate.open .gate-door.l { transform: translateX(-92%); } .gate.open .gate-door.r { transform: translateX(92%); }
+.gate.denied { border-color: var(--bad, #c0392b); }
+.gate-label { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); background: rgba(255,255,255,.92); padding: 4px 12px; border-radius: 999px; font-weight: 700; font-size: 14px; white-space: nowrap; }
+.gate.open .gate-label { color: var(--ok); } .gate.denied .gate-label { color: var(--bad, #c0392b); }
+
+/* ---- 商品審核（Reviewer Console）與審核私訊 ---- */
+.tabs a { flex: none; border: 1px solid var(--line); background: var(--surface-2); border-radius: 999px; padding: 7px 14px; font-size: 13.5px; color: var(--ink); }
+.tabs a.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+.tabs a.on .badge { background: #fff; }
+.review-tabs .tiny { opacity: .7; }
+.grid-2 { display: grid; grid-template-columns: 1fr; gap: 14px; }
+@media (min-width: 900px) { .grid-2 { grid-template-columns: 1.15fr 1fr; } }
+.photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
+.chip-btn { border: 1px solid var(--line); background: var(--surface-2); border-radius: 999px; padding: 5px 12px; font-size: 13px; cursor: pointer; }
+.thread { display: flex; flex-direction: column; gap: 10px; max-height: 360px; overflow-y: auto; padding: 4px 2px; }
+.msg { max-width: 85%; align-self: flex-start; }
+.msg.mine { align-self: flex-end; text-align: right; }
+.msg .bubble { display: inline-block; text-align: left; background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; white-space: pre-wrap; word-break: break-word; }
+.msg.mine .bubble { background: var(--primary-tint); border-color: var(--primary-tint); }

@@ -1,22 +1,26 @@
 import { get, post } from "../api.js";
+import { startScanner } from "../scanner.js";
 import { payBadge, DIMS_SOURCE, FUNC_STATUS, USAGE, ACCESSORIES, dims, esc, fmtDate, fmtDateTime, icon, locationText, modal, price, resBadge, run,
   slotText, statusBadge, thumb, toast } from "../ui.js";
 
-const TABS = [["scan", "掃描 QR Code"], ["dropoff", "入庫預約"], ["inventory", "倉儲庫存"], ["slots", "儲位"], ["pickup", "Open Day 取貨"], ["walkin", "現場現貨"]];
+const TABS = [["scan", "掃描 QR Code"], ["checkin", "入庫確認"], ["inspect", "品管"], ["inventory", "倉儲庫存"], ["slots", "儲位"],
+  ["gate", "閘門紀錄"], ["pickup", "Open Day 取貨"], ["walkin", "現場現貨"]];
+const CHECKIN_PREFIX = "DX1:checkin:";
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 
 export async function render(view) {
   let tab = "scan";
   let stopCam = null;
-  const state = { dropDate: today(), pickDate: today() };
+  const state = { pickDate: today() };
 
   const drawTabs = () => {
-    view.innerHTML = `<h1 class="page-title">Staff Dashboard<span class="en">工作人員・入庫品管與取貨核銷</span></h1>
+    view.innerHTML = `<div class="row between wrap"><h1 class="page-title">Staff Dashboard<span class="en">工作人員・入庫報到、品管與取貨核銷</span></h1>
+        <a class="btn ghost sm" href="#/checkin">${icon("qr")} 開啟入庫報到機畫面</a></div>
       <div class="tabs">${TABS.map(([k, l]) => `<button class="${k === tab ? "on" : ""}" data-tab="${k}">${l}</button>`).join("")}</div>
       <div id="panel"></div>`;
     view.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => { tab = b.dataset.tab; stop(); drawTabs(); }));
     const panel = view.querySelector("#panel");
-    ({ scan: scanTab, dropoff: dropTab, inventory: invTab, pickup: pickTab, slots: slotTab, walkin: walkTab })[tab](panel);
+    ({ scan: scanTab, checkin: checkinTab, inspect: inspectTab, inventory: invTab, pickup: pickTab, slots: slotTab, gate: gateTab, walkin: walkTab })[tab](panel);
   };
   const stop = () => { if (stopCam) { stopCam(); stopCam = null; } };
 
@@ -27,7 +31,7 @@ export async function render(view) {
         <div class="row wrap"><button class="btn" id="cam">${icon("camera").replace("<svg", '<svg style="width:18px"')} 開啟相機掃描</button>
           <span class="small muted">或手動輸入 QR Code 內容</span></div>
         <div id="cam-box" class="hidden"><div class="scanner"><video id="vid" playsinline muted></video><div class="frame"></div></div></div>
-        <form id="mf" class="row"><input id="code" class="input grow" placeholder="DX1:dropoff:xxxx 或 DX1:pickup:xxxx" autocomplete="off"><button class="btn" type="submit">查詢</button></form>
+        <form id="mf" class="row"><input id="code" class="input grow" placeholder="DX1:checkin:xxxx 或 DX1:pickup:xxxx" autocomplete="off"><button class="btn" type="submit">查詢</button></form>
       </div>
       <div id="result" style="margin-top:14px"></div>`;
     const $ = (s) => panel.querySelector(s);
@@ -43,31 +47,100 @@ export async function render(view) {
       if (!code) return;
       const box = $("#result");
       try {
-        const r = await post("/api/staff/scan", { code });
-        if (r.purpose === "dropoff") dropoffResult(box, r, code);
-        else pickupResult(box, r, code);
-      } catch (e) { box.innerHTML = `<div class="notice warn">${esc(e.message)}</div>`; }
+        if (code.startsWith(CHECKIN_PREFIX)) {
+          // 入庫 QR：掃描即報到（驗證成功才開閘門），接著由工作人員確認放入儲位
+          const r = await post("/api/warehouse/scan", { code });
+          box.innerHTML = `<div class="notice">${icon("check")} 報到成功・${r.gate.opened ? esc(r.gate.message) : "閘門未開啟：" + esc(r.gate.message)}</div><div id="cf"></div>`;
+          confirmForm(box.querySelector("#cf"), r.record, () => {});
+        } else {
+          pickupResult(box, await post("/api/staff/scan", { code }), code);
+        }
+      } catch (e) { box.innerHTML = `<div class="notice warn"><strong>驗證失敗</strong>：${esc(e.message)}${code.startsWith(CHECKIN_PREFIX) ? "<div class=\"small\">閘門未開啟，商品狀態沒有改變。</div>" : ""}</div>`; }
     }
   }
 
-  function dropoffResult(box, r, code) {
-    const a = r.appointment, it = r.item;
-    const canCheckIn = a.status === "booked" && r.token_status === "active";
-    box.innerHTML = `
-      <div class="card stack">
-        <div class="row between"><strong>入庫預約 #${a.id}</strong><span class="badge ${a.status === "checked_in" ? "ok" : "info"}">${a.status === "checked_in" ? "已報到" : a.status === "booked" ? "待報到" : "已取消"}</span></div>
-        ${itemInfo(it)}
-        <dl class="kv"><dt>賣家</dt><dd>${esc(r.seller.name)}（${esc(r.seller.email)}）</dd><dt>預約時段</dt><dd>${slotText(a.slot)}</dd>
-          <dt>預計儲位</dt><dd>${it.planned_location ? `${esc(it.planned_location.code)}` : "—"}</dd><dt>QR 狀態</dt><dd>${r.token_status === "active" ? "有效" : r.token_status === "used" ? "已使用" : "已失效"}</dd></dl>
-        ${canCheckIn ? `<button class="btn block lg" id="ci">確認報到・核銷入庫 QR Code</button>` : ""}
-      </div>
-      <div id="insp"></div>`;
-    box.querySelector("#ci")?.addEventListener("click", (e) => run(e.currentTarget, async () => {
-      const res = await post(`/api/staff/dropoffs/${a.id}/check-in`, { code });
-      toast("已報到，請進行品管");
-      dropoffResult(box, { ...r, appointment: res.appointment, item: res.item, token_status: "used" }, code);
+  // 確認交付：商品已實際放入儲位 → Stored；或取消報到（沒有實際交付）
+  async function confirmForm(box, rec, onDone) {
+    const it = rec.item;
+    const slots = (await get("/api/staff/storage-slots")).filter((s) => !s.item_id);
+    box.innerHTML = `<div class="card stack" style="margin-top:12px">
+        <div class="row between"><strong>報到紀錄 #${rec.id}</strong><span class="badge ${rec.status === "arrived" ? "warn" : rec.status === "confirmed" ? "ok" : ""}">${{ arrived: "已報到・待確認交付", confirmed: "已放入儲位", cancelled: "已取消" }[rec.status]}</span></div>
+        <div class="lrow" style="box-shadow:none;border:1px solid var(--line)"><div class="pic">${thumb(it)}</div>
+          <div class="grow"><div class="ttl">${esc(it.title)}</div><div class="sub">Listing #${it.id}・${esc(it.category || "")}・賣家 ${esc(it.seller)}</div>
+            <div class="tiny muted">賣家申報尺寸：${dims(it.dims)}・報到 ${fmtDateTime(rec.scanned_at)}</div></div></div>
+        ${rec.status === "arrived" ? `
+          <div class="field"><label for="cs-${rec.id}">放入的儲位</label><select id="cs-${rec.id}" class="select"><option value="">選擇儲位</option>
+            ${slots.map((s) => `<option value="${s.id}">${esc(s.code)}・${esc(s.area)}</option>`).join("")}</select></div>
+          <div class="row"><button class="btn ok grow" data-cf="ok">確認已放入儲位・完成入庫</button><button class="btn ghost" data-cf="no">未實際交付</button></div>
+          <p class="tiny muted" style="margin:0">確認後商品變成「已入庫・待品管」，品管通過才會開放買家預訂。</p>`
+        : rec.status === "confirmed" ? `<div class="notice small">已放入儲位 <strong>${esc(rec.storage_slot?.code || "")}</strong>，請到「品管」分頁進行人工品管。</div>` : ""}
+      </div>`;
+    box.querySelector('[data-cf="ok"]')?.addEventListener("click", (e) => run(e.currentTarget, async () => {
+      const sid = +box.querySelector(`#cs-${rec.id}`).value;
+      if (!sid) throw new Error("請選擇儲位");
+      const r = await post(`/api/warehouse/checkins/${rec.id}/confirm`, { storage_slot_id: sid });
+      toast(`已入庫：儲位 ${r.storage_slot?.code}`);
+      confirmForm(box, r, onDone);
+      onDone();
     }));
-    if (a.status === "checked_in" && it.status === "pending_inspection") inspectionForm(box.querySelector("#insp"), it);
+    box.querySelector('[data-cf="no"]')?.addEventListener("click", () => {
+      modal(`<h3>取消報到</h3><p class="small muted">賣家沒有實際交付商品（或交付的不是這件商品）時使用。商品會維持「已上架・尚未入庫」，系統會發給賣家新的入庫 QR Code。</p>
+        <div class="field"><label for="cn-r">原因</label><input class="input" id="cn-r" maxlength="200" placeholder="例如：賣家未帶商品到場"></div>
+        <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn ghost" data-close>返回</button><button class="btn danger" id="cn-ok">取消報到</button></div>`,
+      (m, close) => m.querySelector("#cn-ok").addEventListener("click", (e) => run(e.currentTarget, async () => {
+        const reason = m.querySelector("#cn-r").value.trim();
+        if (!reason) throw new Error("請填寫原因");
+        const r = await post(`/api/warehouse/checkins/${rec.id}/cancel`, { reason });
+        close(); toast("已取消報到，賣家會收到新的 QR Code");
+        confirmForm(box, r, onDone);
+        onDone();
+      })));
+    });
+  }
+
+  // ---------- 入庫確認（已掃描報到、待確認放入儲位） ----------
+  async function checkinTab(panel) {
+    const [arrived, recent] = await Promise.all([get("/api/warehouse/checkins?status=arrived"), get("/api/warehouse/checkins?status=all")]);
+    panel.innerHTML = `<p class="small muted">賣家在倉庫入口掃描 QR Code 報到後會出現在這裡。請確認商品已實際放入儲位，商品才會正式入庫。</p>
+      <div id="arr">${arrived.length ? "" : `<div class="empty">${icon("box")}<p>目前沒有待確認的報到</p></div>`}</div>
+      <div class="section-head" style="margin-top:18px"><h2>最近報到紀錄</h2></div>
+      ${recent.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>報到時間</th><th>商品</th><th>賣家</th><th>結果</th><th>儲位</th></tr></thead><tbody>
+        ${recent.slice(0, 50).map((c) => `<tr><td class="small">${fmtDateTime(c.scanned_at)}</td><td>#${c.item.id} ${esc(c.item.title)}</td><td class="small">${esc(c.item.seller)}</td>
+          <td>${{ arrived: '<span class="badge warn">待確認</span>', confirmed: '<span class="badge ok">已入庫</span>', cancelled: '<span class="badge">已取消</span>' }[c.status]}</td>
+          <td>${esc(c.storage_slot?.code || "—")}</td></tr>`).join("")}</tbody></table></div>` : `<p class="small muted">尚無紀錄</p>`}`;
+    const box = panel.querySelector("#arr");
+    for (const rec of arrived) {
+      const d = document.createElement("div");
+      box.appendChild(d);
+      await confirmForm(d, rec, () => {});
+    }
+  }
+
+  // ---------- 品管（已入庫、待品管） ----------
+  async function inspectTab(panel) {
+    const rows = await get("/api/staff/inspections/queue");
+    panel.innerHTML = rows.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>儲位</th><th>商品</th><th>賣家</th><th>入庫時間</th><th></th></tr></thead><tbody>
+      ${rows.map((it) => `<tr><td><strong>${esc(it.location?.code || "—")}</strong></td><td>#${it.id} ${esc(it.title)}</td><td class="small">${esc(it.seller.name)}</td>
+        <td class="small">${fmtDateTime(it.stored_at)}</td><td><button class="btn sm" data-insp="${it.id}">品管</button></td></tr>`).join("")}</tbody></table></div>
+      <div id="insp-area"></div>` : `<div class="empty">${icon("check")}<p>沒有等待品管的商品</p></div>`;
+    panel.querySelectorAll("[data-insp]").forEach((b) => b.addEventListener("click", () => {
+      const it = rows.find((x) => String(x.id) === b.dataset.insp);
+      const area = panel.querySelector("#insp-area");
+      area.innerHTML = `<div class="card" style="margin-top:14px">${itemInfo(it)}</div><div id="f"></div>`;
+      inspectionForm(area.querySelector("#f"), it);
+      area.scrollIntoView({ behavior: "smooth" });
+    }));
+  }
+
+  // ---------- 閘門紀錄 ----------
+  async function gateTab(panel) {
+    const [g, logs] = await Promise.all([get("/api/warehouse/gate"), get("/api/warehouse/gate-logs?limit=200")]);
+    panel.innerHTML = `${g.is_mock ? `<div class="notice warn small"><strong>Mock Gate Demo</strong>：目前閘門為模擬展示，紀錄中的「開啟」只代表模擬閘門，沒有控制實體設備。</div>` : ""}
+      ${logs.length ? `<div class="table-wrap" style="margin-top:12px"><table class="data"><thead><tr><th>時間</th><th>閘門</th><th>結果</th><th>原因</th><th>商品</th><th>開門</th></tr></thead><tbody>
+        ${logs.map((l) => `<tr><td class="small">${fmtDateTime(l.created_at)}</td><td class="small">${esc(l.gate_id)}<div class="tiny muted">${esc(l.controller)}</div></td>
+          <td>${l.result === "granted" ? '<span class="badge ok">驗證成功</span>' : '<span class="badge bad">拒絕</span>'}</td>
+          <td class="small">${esc(l.reason)}</td><td class="small">${l.item_id ? `#${l.item_id}` : "—"}</td><td class="small">${l.opened ? "已開啟" : "未開啟"}</td></tr>`).join("")}</tbody></table></div>`
+        : `<div class="empty">${icon("lock")}<p>尚無掃描紀錄</p></div>`}`;
   }
 
   function itemInfo(it) {
@@ -97,9 +170,6 @@ export async function render(view) {
   }
 
   async function inspectionForm(box, it) {
-    const zone = it.planned_location?.zone;
-    const slots = (await get(`/api/staff/storage-slots${zone ? `?zone=${encodeURIComponent(zone)}` : ""}`))
-      .filter((s) => !s.item_id && (!s.planned_item_id || s.planned_item_id === it.id));
     const elec = it.category?.is_electric;
     const d = it.dims;
     box.innerHTML = `
@@ -114,11 +184,10 @@ export async function render(view) {
           <input class="input" id="tn" placeholder="測試紀錄（例如：三段風速正常、無異音）" style="margin-top:8px"></div>` : ""}
         <div class="field"><div class="label">外觀品管等級</div><div class="choice-group" id="gr">
           ${[["A", "A 近全新"], ["B", "B 良好"], ["C", "C 痕跡明顯"]].map(([k, l]) => `<button type="button" class="choice" data-v="${k}">${l}</button>`).join("")}</div></div>
-        <div class="field"><label for="sl">倉庫儲位</label><select id="sl" class="select"><option value="">選擇儲位</option>
-          ${slots.map((s) => `<option value="${s.id}" ${s.planned_item_id === it.id ? "selected" : ""}>${esc(s.code)}・${esc(s.area)}${s.planned_item_id === it.id ? "（預計）" : ""}</option>`).join("")}</select></div>
+        <div class="small">儲位：<strong>${esc(it.location?.code || "—")}</strong> ${esc(it.location?.area || "")}</div>
         <div class="field"><label for="nt">備註／未通過原因</label><input id="nt" class="input" maxlength="500" placeholder="未通過時必填，賣家會收到這段說明"></div>
         <div class="field"><div class="label">未通過時建議</div><select id="sg" class="select"><option value="">—</option><option value="donate">改為捐贈</option><option value="recycle">環保回收</option><option value="return">請賣家取回</option></select></div>
-        <div class="row"><button class="btn ok grow" id="pass">品管通過・入庫上架</button><button class="btn danger" id="fail">未通過</button></div>
+        <div class="row"><button class="btn ok grow" id="pass">品管通過・開放預訂</button><button class="btn danger" id="fail">未通過</button></div>
       </div>`;
     const pick = (id) => { let v = null; box.querySelectorAll(`#${id} [data-v]`).forEach((b) => b.addEventListener("click", () => { v = b.dataset.v; box.querySelectorAll(`#${id} [data-v]`).forEach((x) => x.classList.toggle("on", x === b)); })); return () => v; };
     const ft = elec ? pick("ft") : () => "not_applicable";
@@ -130,10 +199,10 @@ export async function render(view) {
       if (result === "fail" && !$("#nt").value.trim()) { $("#nt").focus(); throw new Error("品管未通過請填寫原因"); }
       const body = { length_cm: +$("#i-length").value || null, width_cm: +$("#i-width").value || null, height_cm: +$("#i-height").value || null,
         photos_match: $("#pm").checked, function_test: f, test_notes: $("#tn")?.value || "", grade: gr(), result,
-        notes: $("#nt").value, suggestion: $("#sg").value || null, storage_slot_id: +$("#sl").value || null };
+        notes: $("#nt").value, suggestion: $("#sg").value || null };
       const r = await post(`/api/staff/items/${it.id}/inspection`, body);
-      box.innerHTML = `<div class="notice" style="margin-top:12px">${result === "pass" ? `✅ 已入庫上架：儲位 <strong>${esc(r.item.location?.code)}</strong>` : "已標記品管未通過，賣家將收到通知。"}</div>`;
-      toast(result === "pass" ? "入庫完成，商品已上架" : "已記錄品管未通過");
+      box.innerHTML = `<div class="notice" style="margin-top:12px">${result === "pass" ? `✅ 品管通過，已開放預訂（儲位 <strong>${esc(r.item.location?.code)}</strong>）` : "已標記品管未通過，商品移出可售庫存，賣家將收到通知。"}</div>`;
+      toast(result === "pass" ? "品管通過，已開放預訂" : "已記錄品管未通過");
     };
     $("#pass").addEventListener("click", (e) => run(e.currentTarget, submit("pass")));
     $("#fail").addEventListener("click", (e) => run(e.currentTarget, submit("fail")));
@@ -168,26 +237,6 @@ export async function render(view) {
     }));
   }
 
-  // ---------- 入庫預約清單 ----------
-  async function dropTab(panel) {
-    panel.innerHTML = `<div class="row" style="margin-bottom:12px"><input type="date" class="input" id="dd" value="${state.dropDate}" style="max-width:200px"></div><div id="dl"></div>`;
-    panel.querySelector("#dd").addEventListener("change", (e) => { state.dropDate = e.target.value; dropTab(panel); });
-    const rows = await get(`/api/staff/dropoffs?date=${state.dropDate}`);
-    const dl = panel.querySelector("#dl");
-    dl.innerHTML = rows.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>時段</th><th>商品</th><th>賣家</th><th>宿舍</th><th>報到</th><th>商品狀態</th><th></th></tr></thead><tbody>
-      ${rows.map((a) => `<tr><td>${esc(a.slot.start)}–${esc(a.slot.end)}</td><td>${esc(a.item.title)}</td><td>${esc(a.seller.name)}</td><td>${esc(a.slot.dorm_area)}</td>
-        <td>${a.status === "checked_in" ? '<span class="badge ok">已報到</span>' : '<span class="badge">待報到</span>'}</td><td>${statusBadge(a.item.status)}</td>
-        <td>${a.status === "checked_in" && a.item.status === "pending_inspection" ? `<button class="btn sm" data-insp="${a.item.id}">品管</button>` : ""}</td></tr>`).join("")}</tbody></table></div>
-      <div id="insp-area"></div>` : `<div class="empty">${icon("box")}<p>${fmtDate(state.dropDate)} 沒有入庫預約</p></div>`;
-    dl.querySelectorAll("[data-insp]").forEach((b) => b.addEventListener("click", () => {
-      const a = rows.find((x) => String(x.item.id) === b.dataset.insp);
-      const area = dl.querySelector("#insp-area");
-      area.innerHTML = `<div class="card" style="margin-top:14px">${itemInfo(a.item)}</div><div id="f"></div>`;
-      inspectionForm(area.querySelector("#f"), a.item);
-      area.scrollIntoView({ behavior: "smooth" });
-    }));
-  }
-
   // ---------- 倉儲庫存 ----------
   async function invTab(panel) {
     state.inv ||= { zone: "", status: "", q: "" };
@@ -200,7 +249,7 @@ export async function render(view) {
     const opt = (v, l, cur) => `<option value="${v}" ${v === cur ? "selected" : ""}>${l}</option>`;
     panel.innerHTML = `<div class="row wrap" style="margin-bottom:12px;gap:8px">
         <select class="select" id="iz" style="max-width:140px">${opt("", "全部宿舍", f.zone)}${opt("山上", "山上", f.zone)}${opt("山下", "山下", f.zone)}</select>
-        <select class="select" id="is" style="max-width:160px">${opt("", "全部在庫狀態", f.status)}${opt("stored", "已入庫（未上架）", f.status)}${opt("available", "可預訂", f.status)}${opt("reserved", "已預訂", f.status)}</select>
+        <select class="select" id="is" style="max-width:160px">${opt("", "全部在庫狀態", f.status)}${opt("stored", "已入庫（待品管／未開放）", f.status)}${opt("available", "可預訂", f.status)}${opt("reserved", "已預訂", f.status)}</select>
         <input class="input" id="iq" placeholder="搜尋商品名稱" value="${esc(f.q)}" style="max-width:220px">
         <span class="small muted">共 ${rows.length} 件</span></div>
       ${rows.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>儲位</th><th>商品</th><th>狀態</th><th>入庫時間</th><th>預訂／取貨</th><th></th></tr></thead><tbody>
@@ -218,7 +267,7 @@ export async function render(view) {
     panel.querySelectorAll("[data-move]").forEach((b) => b.addEventListener("click", async () => {
       const it = rows.find((x) => String(x.id) === b.dataset.move);
       const free = (await get(`/api/staff/storage-slots${it.location?.zone ? `?zone=${encodeURIComponent(it.location.zone)}` : ""}`))
-        .filter((s) => !s.item_id && !s.planned_item_id);
+        .filter((s) => !s.item_id);
       modal(`<h3>移動儲位</h3><p class="small muted">「${esc(it.title)}」目前在 <strong>${esc(it.location?.code || "—")}</strong>。${it.reservation ? "已預訂的買家會收到儲位變更通知。" : ""}</p>
         <div class="field"><label for="mv-slot">新儲位</label><select class="select" id="mv-slot">${free.map((s) => `<option value="${s.id}">${esc(s.code)}・${esc(s.area)}</option>`).join("")}</select></div>
         <div class="field"><label for="mv-r">原因（選填）</label><input class="input" id="mv-r" maxlength="200"></div>
@@ -248,8 +297,8 @@ export async function render(view) {
     slots.forEach((s) => (byArea[s.area] ||= []).push(s));
     panel.innerHTML = Object.entries(byArea).map(([area, list]) => `<div class="card"><div class="row between"><div class="card-title">${esc(area)}</div>
       <span class="small muted">使用中 ${list.filter((s) => s.item_id).length} / ${list.length}</span></div>
-      <div class="slot-grid" style="grid-template-columns:repeat(auto-fill,minmax(88px,1fr))">${list.map((s) => `<div class="slot" style="cursor:default;${s.item_id ? "background:var(--primary-tint);border-color:var(--primary-soft)" : s.planned_item_id ? "background:var(--warn-tint)" : ""}">
-        <strong style="font-size:13px">${esc(s.code)}</strong><span>${s.item_id ? `<a href="#/item/${s.item_id}">商品 #${s.item_id}</a>` : s.planned_item_id ? `預定 #${s.planned_item_id}` : "空"}</span></div>`).join("")}</div></div>`).join("");
+      <div class="slot-grid" style="grid-template-columns:repeat(auto-fill,minmax(88px,1fr))">${list.map((s) => `<div class="slot" style="cursor:default;${s.item_id ? "background:var(--primary-tint);border-color:var(--primary-soft)" : ""}">
+        <strong style="font-size:13px">${esc(s.code)}</strong><span>${s.item_id ? `商品 #${s.item_id}` : "空"}</span></div>`).join("")}</div></div>`).join("");
   }
 
   // ---------- 現場現貨 ----------
@@ -271,48 +320,4 @@ export async function render(view) {
 
   drawTabs();
   return stop;
-}
-
-// 相機掃描：優先使用瀏覽器內建 BarcodeDetector，不支援時（iPhone Safari、Windows Edge 等）使用本機的 jsQR。
-// 先準備好解碼器再開相機：解碼器載入失敗時不會留下開著的相機。
-async function startScanner(video, onCode) {
-  if (!navigator.mediaDevices?.getUserMedia) throw new Error("此瀏覽器不支援相機，請手動輸入");
-  const native = "BarcodeDetector" in window;
-  if (!native) await loadJsQR();
-  const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
-  video.srcObject = stream;
-  await video.play();
-  let detect;
-  if (native) {
-    const bd = new BarcodeDetector({ formats: ["qr_code"] });
-    detect = async () => (await bd.detect(video))[0]?.rawValue;
-  } else {
-    const c = document.createElement("canvas");
-    const ctx = c.getContext("2d", { willReadFrequently: true });
-    detect = async () => {
-      c.width = video.videoWidth; c.height = video.videoHeight;
-      if (!c.width) return null;
-      ctx.drawImage(video, 0, 0);
-      return window.jsQR(ctx.getImageData(0, 0, c.width, c.height).data, c.width, c.height)?.data;
-    };
-  }
-  let alive = true;
-  const loop = async () => {
-    if (!alive) return;
-    try { const v = await detect(); if (v) { onCode(v); return; } } catch {}
-    setTimeout(loop, 250);
-  };
-  loop();
-  return () => { alive = false; stream.getTracks().forEach((t) => t.stop()); };
-}
-
-function loadJsQR() {
-  if (window.jsQR) return Promise.resolve();
-  return new Promise((res, rej) => {
-    const s = document.createElement("script");
-    s.src = "/js/vendor/jsQR.js";  // jsQR 1.4.0（Apache-2.0），隨專案提供，不依賴外部 CDN；Open Day 現場網路不穩也能掃描
-    s.onload = res;
-    s.onerror = () => rej(new Error("無法載入掃描元件，請手動輸入"));
-    document.head.appendChild(s);
-  });
 }

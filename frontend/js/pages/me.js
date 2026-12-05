@@ -21,12 +21,12 @@ export async function render(view) {
     </div>
     ${datesStrip(ov)}
     <ul class="menu">
-      ${hasRole("seller") ? item("#/seller", "box", "My Listings", "我的上架・入庫預約與品管結果") : ""}
+      ${hasRole("seller") ? item("#/seller", "box", "My Listings", "我的上架・入庫 QR Code 與品管結果") : ""}
       ${hasRole("buyer") ? item("#/buyer", "bag", "My Reservations", "我的預訂・Open Day 取貨 QR Code") : ""}
       ${item("#/transactions", "ticket", "Transactions", "交易紀錄・模擬付款與捐贈領取")}
       ${item("#/openday", "clock", "Open Day", "活動日期、地點與取貨時段")}
       ${item("#/notifications", "bell", "Notifications", "預約、品管、取貨與系統通知")}
-      ${hasRole("staff") ? item("#/staff", "staff", "Staff Dashboard", "入庫品管・Open Day 取貨核銷") : ""}
+      ${hasRole("staff") ? item("#/staff", "staff", "Staff Dashboard", "入庫報到・品管・Open Day 取貨核銷") : ""}
       ${hasRole("admin") ? item("#/admin", "admin", "Admin Dashboard", "日期、時段、儲位、權限與訂單管理") : ""}
       <li><button id="logout">${icon("logout", "ic")}<div><div class="t">Log out</div><div class="d">登出</div></div></button></li>
     </ul>`;

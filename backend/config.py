@@ -26,6 +26,13 @@ AI_PROVIDER = os.environ.get("DX_AI_PROVIDER", "demo").lower()
 # 自動提醒的檢查間隔（分鐘）；0 = 不自動執行（仍可由 Admin 手動執行）
 REMINDER_INTERVAL_MIN = int(os.environ.get("DX_REMINDER_INTERVAL_MIN", "60"))
 
+# 商品審核員（Reviewer）共用帳號：帳號與「密碼雜湊」只放在伺服器環境變數（不寫進程式碼或前端）。
+# 每次登入時才讀取（見 backend/reviewer_auth.py），雜湊用 `python -m backend.reviewer_auth` 產生。
+#   DX_REVIEWER_USERNAME        共用審核帳號（預設 reviewer）
+#   DX_REVIEWER_PASSWORD_HASH   pbkdf2_sha256$<iterations>$<salt>$<hash>；未設定時審核登入停用
+#   DX_COOKIE_SECURE            1 = Session Cookie 只走 HTTPS（部署在 HTTPS 反向代理後面時請設定）
+REVIEWER_SESSION_TTL = timedelta(hours=12)
+
 TOKEN_TTL = timedelta(days=7)
 CODE_TTL = timedelta(minutes=10)
 TAIPEI = timezone(timedelta(hours=8))

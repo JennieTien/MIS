@@ -651,3 +651,68 @@ python -m pytest -q
 | SQLite 測試伺服器（API 測試 + 介面測試） | 6,658 | 0 | 0 |
 | PostgreSQL 測試伺服器（修正後，3 次 API 測試） | 2,200 | 0 | 0 |
 | PostgreSQL 測試伺服器（修正前） | — | 4（死結） | 4 |
+
+---
+
+## 8. 新功能測試：獨立審核帳號與人工商品審核（2026-12-05）
+
+- **受測版本**：commit `acd2526` 加上本次未提交的變更（審核功能）
+- **環境**：Windows 11、SQLite、Microsoft Edge（headless）。Dev 模式測試伺服器使用全新資料夾，與本機正式資料庫分開。審核密碼只在執行時以環境變數提供，沒有寫進程式或報告。
+- **PostgreSQL 本次沒有執行**，所以這一節的結果只代表 SQLite。
+
+### 8.1 結果摘要
+
+| 測試類別 | 項目數 | Pass | Fail | 說明 |
+|---|---|---|---|---|
+| 自動化測試 pytest（SQLite） | 90 | 90 | 0 | 含新增 `tests/test_review.py` 17 項；舊測試已改成新流程（送審 → 核准） |
+| API 黑箱測試（SQLite） | 237 | 237 | 0 | `qa/api_qa.py`，加上審核相關檢查與資料庫一致性查詢 |
+| 介面測試（電腦版＋手機版） | 250 | 250 | 0 | `qa/ui_qa.py`，賣家送審、審核員從介面登入與核准、賣家看到 QR 並回覆 |
+| 伺服器錯誤紀錄 | 4,326 個請求 | — | — | 0 個 HTTP 500、0 個 Traceback |
+| 資料庫自動升級 | 2 個資料庫 | 2 | 0 | 見 8.4 |
+
+重新執行 QA 時需提供審核帳密：`--reviewer-user`、`--reviewer-pass`，或環境變數 `DX_QA_REVIEWER_USER`、`DX_QA_REVIEWER_PASS`。伺服器端要設定對應的 `DX_REVIEWER_PASSWORD_HASH`。
+
+### 8.2 指定測試項目對照
+
+| # | 要求 | 結果 | 測試位置 |
+|---|---|---|---|
+| 1 | Pending 商品不出現在 Marketplace | Pass：列表沒有、商品頁 404（任何篩選條件都只能查公開狀態） | `test_submit_for_review_is_not_public_not_reservable_and_has_no_qr`；API QA 第 3、4 節；UI QA 第 3 節 |
+| 2 | 未審核商品不能預訂 | Pass：Draft、Pending、Revision、Rejected 預訂皆被拒，資料庫沒有新增預訂 | 同上；API QA 第 5 節 |
+| 3 | Reviewer 核准後商品才公開 | Pass：核准前 404，核准後 Listed、出現在 Marketplace、可預訂 | `test_approve_publishes_and_issues_qr_only_after_approval`；UI QA |
+| 4 | QR 只在核准後產生 | Pass：送審、補件、拒絕都沒有 `checkin_tokens`；核准後恰好 1 筆，且記錄對應的審核編號；同時核准兩次只有 1 次成功、只有 1 張 QR | 同上；`test_concurrent_approvals_only_one_succeeds`；API QA 第 9 節 |
+| 5 | 拒絕必須填寫原因 | Pass：空白或只有空白字元回 400，狀態不變（資料庫另有 CHECK 限制，未單獨測試） | `test_reject_requires_reason_and_seller_sees_it`；UI QA（不填原因按確定，狀態仍是 Pending） |
+| 6 | Seller 可以看到審核結果 | Pass：賣家中心與審核狀態頁顯示結果、原因、時間、審核帳號 | 同上；`test_request_revision_then_resubmit` |
+| 7 | Seller 與 Reviewer 可以互傳訊息 | Pass：雙向傳送、未讀數、開啟後標記已讀；其他賣家、買家看不到（404）；未送審前不能傳 | `test_seller_reviewer_messaging`；UI QA |
+| 8 | 一般 Seller 無法進入 Reviewer Dashboard | Pass：前端導向審核登入頁；後端所有審核 API 對賣家、買家、Staff、Admin 的 token 都回 401 | `test_regular_users_cannot_use_reviewer_api`；UI QA 第 3 節 |
+| 9 | Reviewer 無法執行買賣、交易功能 | Pass：審核 Session 呼叫上架、預訂、付款、Staff、Admin API 都被拒（401），審核後台沒有這些功能 | `test_reviewer_cannot_buy_sell_or_manage`；UI QA（導覽列沒有上架、預訂） |
+| 10 | 已入庫與未入庫商品不會混淆 | Pass：核准後是 Listed／未入庫，預訂後是 Reserved／未入庫；報到、入庫確認、品管後才是已入庫；未入庫或未品管不能交付；取消預訂依實際庫存回到 Listed、Stored 或 Available | `test_approved_item_reserved_before_checkin_keeps_stock_separate`、`test_cancel_reservation_restores_status_by_actual_stock`、`test_walkin_only_for_items_in_stock`；API QA 第 9 節 |
+
+### 8.3 其他安全與流程測試
+
+| 項目 | 結果 |
+|---|---|
+| 登入 Cookie 為 HttpOnly、SameSite=Strict、Path=/api/reviewer；登出後 Session 失效 | Pass |
+| 同一 IP 連續 5 次密碼錯誤後鎖定（429），正確密碼也暫時不能登入 | Pass |
+| 更換審核密碼或帳號後，舊 Session 立即失效 | Pass |
+| 前端程式、`config.py`、`.env.example` 中沒有測試用明文密碼；環境變數只放 `pbkdf2_sha256$` 雜湊 | Pass |
+| 修改資料的審核請求沒有 `X-Requested-With` 時被拒（防 CSRF） | Pass |
+| 已審核的申請不能再審核（409），所有審核動作都寫入 `review_history` 與 `audit_logs` | Pass |
+| 賣家不能改變審核結果：沒有任何賣家 API 能把商品改成 Listed | Pass |
+| 要求補件 → 賣家修改 → 重新送審（第 2 輪），審核頁顯示兩輪之間的欄位差異 | Pass |
+| 賣家取消送審中的商品，申請標記為撤回、從待審清單消失 | Pass |
+| 已預訂、尚未入庫的商品品管未通過：自動取消預訂、模擬退款、商品不再公開 | Pass |
+
+### 8.4 資料庫升級
+
+| 資料庫 | 結果 |
+|---|---|
+| 本機 `data/dorm_exchange.db` 的複本（含 WAL 檔，13 件商品，沒有 CHECK 限制） | 升級成功，新資料表與新欄位建立，商品資料不變 |
+| 模擬舊版資料庫（`items` 有舊版 CHECK 限制） | 依 SQLite 官方步驟重建 `items`，資料列全部保留，`foreign_key_check` 與 `integrity_check` 通過，新狀態可以寫入 |
+
+本機正式資料庫本身沒有被修改；下次啟動伺服器時才會自動升級。
+
+### 8.5 未測試項目
+
+- PostgreSQL：本次沒有執行 pytest、API QA 與升級測試。程式沿用既有的 PostgreSQL 鎖定方式（`FOR NO KEY UPDATE`、條件式 UPDATE、部分唯一索引），但沒有實際驗證。
+- 真實 HTTPS 部署下的 `Secure` Cookie（`DX_COOKIE_SECURE=1`）：沒有測試。
+- 真實手機瀏覽器：手機版畫面為 Edge 模擬。

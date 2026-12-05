@@ -3,9 +3,8 @@
 依 Admin 設定的重要日期，在「日期前 N 天」（reminder_days_before，預設 7）內發送：
 
 1. listing        上架截止前：全體廣播，提醒退宿前刊登商品
-2. dropoff_missing 退宿前：已送出刊登、但尚未預約入庫時段的賣家（每件商品一次）
-3. dropoff_day    入庫前一天：提醒已預約的賣家明天攜帶商品與 QR Code（每筆預約一次）
-4. pickup         開學入宿前：有有效預訂的買家，提醒確認預訂與選擇 Open Day 取貨時段（每筆預訂一次）
+2. checkin_missing 退宿前：已上架（Listed）但尚未到倉庫掃描 QR Code 報到的商品（每件商品一次）
+3. pickup         開學入宿前：有有效預訂的買家，提醒確認預訂與選擇 Open Day 取貨時段（每筆預訂一次）
 
 每則提醒都寫入 reminder_logs（kind + ref_key 唯一），排程重複執行也不會重複通知。
 日期改變時 ref_key 也會改變，因此改期後會再提醒一次。
@@ -18,8 +17,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import TAIPEI
-from ..models import (DropoffAppointment, DropoffSlot, Item, ItemStatus as S, Notification, ReminderLog, Reservation,
-                      ResStatus)
+from ..models import (Item, ItemStatus as S, Notification, ReminderLog, Reservation, ResStatus,
+                      WarehouseCheckinRecord, WarehouseInventory)
 from ..settings_store import get_setting
 
 log = logging.getLogger("nccu_dorm_market.reminders")
@@ -50,7 +49,7 @@ def _send(db: Session, kind: str, ref_key: str, user_id: int | None, title: str,
 def run_reminders(db: Session, now: datetime | None = None) -> dict:
     """檢查所有提醒條件並發送尚未發過的提醒，回傳各類發送數量。"""
     now = (now or datetime.now(TAIPEI)).astimezone(TAIPEI)
-    sent = {"listing": 0, "dropoff_missing": 0, "dropoff_day": 0, "pickup": 0}
+    sent = {"listing": 0, "checkin_missing": 0, "pickup": 0}
     if not get_setting(db, "reminders_enabled", True):
         return {**sent, "enabled": False}
     window = timedelta(days=max(1, get_setting(db, "reminder_days_before", 7) or 7))
@@ -66,26 +65,20 @@ def run_reminders(db: Session, now: datetime | None = None) -> dict:
                  f"距離上架截止還有 {d} 天（{deadline:%m/%d %H:%M}）。即將退宿的同學，請盡快刊登要出售或捐贈的物品。"):
             sent["listing"] += 1
 
-    # 2. 退宿前：已送出刊登但尚未預約入庫的商品
+    # 2. 退宿前：已上架但尚未到倉庫報到的商品
     if move_out and now < move_out <= now + window:
         d = _days_left(move_out, now)
-        booked = select(DropoffAppointment.item_id).where(DropoffAppointment.status.in_(["booked", "checked_in"]))
-        for item in db.scalars(select(Item).where(Item.status == S.PENDING, Item.id.not_in(booked))):
-            if _send(db, "dropoff_missing", f"{item.id}:{move_out.isoformat()}", item.seller_id, "尚未預約入庫",
-                     f"距離退宿還有 {d} 天，「{item.title}」尚未預約地下室入庫時段，請到「我的上架」選擇時段。"):
-                sent["dropoff_missing"] += 1
+        arrived = select(WarehouseCheckinRecord.item_id).where(WarehouseCheckinRecord.status == "arrived")
+        stocked = select(WarehouseInventory.item_id).where(WarehouseInventory.status == "in_stock")
+        # 審核通過（Listed）或已被預訂、但都還沒入庫的商品
+        for item in db.scalars(select(Item).where(Item.status.in_([S.LISTED, S.RESERVED]), Item.id.not_in(arrived),
+                                                  Item.id.not_in(stocked))):
+            if _send(db, "checkin_missing", f"{item.id}:{move_out.isoformat()}", item.seller_id, "商品尚未入庫",
+                     f"距離退宿還有 {d} 天，「{item.title}」已通過審核但尚未入庫。請帶著商品到倉庫，"
+                     "在入口掃描「我的刊登」中的入庫 QR Code 報到。"):
+                sent["checkin_missing"] += 1
 
-    # 3. 入庫前一天：提醒已預約的賣家
-    tomorrow = (now + timedelta(days=1)).date()
-    rows = db.scalars(select(DropoffAppointment).join(DropoffSlot).where(
-        DropoffAppointment.status == "booked", DropoffSlot.date == tomorrow))
-    for a in rows:
-        s = a.slot
-        if _send(db, "dropoff_day", f"{a.id}:{s.date.isoformat()}", a.seller_id, "明天入庫提醒",
-                 f"明天 {s.start_time}–{s.end_time} 請攜帶「{a.item.title}」與入庫 QR Code 到{s.location or s.dorm_area + '地下室'}。"):
-            sent["dropoff_day"] += 1
-
-    # 4. 開學入宿前：提醒買家確認預訂、選擇取貨時段
+    # 3. 開學入宿前：提醒買家確認預訂、選擇取貨時段
     if move_in and now < move_in <= now + window:
         d = _days_left(move_in, now)
         for r in db.scalars(select(Reservation).where(Reservation.status == ResStatus.ACTIVE)):

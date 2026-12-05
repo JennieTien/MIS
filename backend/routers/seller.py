@@ -13,10 +13,10 @@ from .. import state_machine as sm
 from ..auth import require_role
 from ..config import IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, TAIPEI, UPLOAD_DIR, VIDEO_TYPES
 from ..database import get_db
-from ..models import (AIAnalysis, Category, DropoffAppointment, DropoffSlot, Inspection, Item, ItemPhoto,
-                      ItemStatus as S, Notification, StorageSlot, User, utcnow)
-from ..serializers import appointment_out, dropoff_slot_out, inspection_out, item_out
-from ..services import dropoffs as dropoff_svc, qr
+from ..models import AIAnalysis, Category, Inspection, Item, ItemPhoto, ItemStatus as S, User, WarehouseInventory
+from ..serializers import dt, inspection_out, item_out
+from ..services import checkin
+from ..services import review as review_svc
 from ..services.ai_copywriter import get_copywriter
 from ..services import pricing
 from ..services.ai_vision import get_vision_provider
@@ -35,8 +35,9 @@ def own_item(db: Session, item_id: int, user: User) -> Item:
 
 
 def require_draft(item: Item):
-    if item.status != S.DRAFT:
-        raise HTTPException(409, "只有草稿狀態可以編輯，請先撤回")
+    """可以修改商品資料的狀態：草稿，或審核員要求補件（Revision Requested）。送審中與審核通過後都不能直接修改。"""
+    if item.status not in S.EDITABLE:
+        raise HTTPException(409, "只有草稿或「需要修改」的商品可以編輯")
 
 
 class ItemCreate(BaseModel):
@@ -58,7 +59,7 @@ class ItemUpdate(BaseModel):
     usage_period: Optional[Literal["lt1", "1to2", "gt2"]] = None
     has_manual: Optional[bool] = None
     accessories: Optional[Literal["full", "partial", "none"]] = None
-    function_status: Optional[Literal["normal", "partial", "not_tested"]] = None
+    function_status: Optional[Literal["normal", "partial", "not_tested", "not_applicable"]] = None
     defects_note: Optional[str] = Field(default=None, max_length=300)
     description: Optional[str] = Field(default=None, max_length=1000)
     description_confirmed: Optional[bool] = None
@@ -245,20 +246,49 @@ def save_ar_measurement(item_id: int, body: ARMeasurement, user: User = Depends(
     return item_out(db, item, user, detail=True)
 
 
+class SubmitBody(BaseModel):
+    note: str = Field(default="", max_length=500)  # 給審核員的補充說明
+
+
 @router.post("/items/{item_id}/submit")
-def submit(item_id: int, user: User = Depends(seller_only), db: Session = Depends(get_db)):
+@router.post("/items/{item_id}/publish")  # 舊路徑：同樣只會送審，不會直接上架或產生 QR Code
+def submit_for_review(item_id: int, body: Optional[SubmitBody] = None, user: User = Depends(seller_only),
+                      db: Session = Depends(get_db)):
+    """Submit for Review：檢查必填欄位 → 建立審核申請 → 狀態 Pending Review → 通知審核員。
+    此時不產生入庫 QR Code、不出現在 Marketplace、買家不能預訂；要等 Reviewer 核准。"""
     item = own_item(db, item_id, user)
-    sm.transition(db, item, S.PENDING, user, "owner", "seller submitted listing")
-    db.add(Notification(user_id=user.id, title="刊登已送出", body=f"「{item.title}」請預約地下室入庫時段。"))
+    if deadline_passed(db):
+        raise HTTPException(400, "本學期上架已截止")
+    rv = review_svc.submit(db, item, user, body.note if body else "")
     db.commit()
-    return item_out(db, item, user, detail=True)
+    return {"item": item_out(db, item, user, detail=True), "review": review_svc.review_out(rv), "qr": None}
+
+
+@router.get("/items/{item_id}/checkin")
+def checkin_info(item_id: int, user: User = Depends(seller_only), db: Session = Depends(get_db)):
+    item = db.get(Item, item_id)
+    if not item or item.seller_id != user.id:
+        raise HTTPException(404, "找不到商品")
+    return {"item": item_out(db, item, user, detail=True), **_checkin_summary(db, item)}
+
+
+def _checkin_summary(db: Session, item: Item) -> dict:
+    tok = checkin.latest(db, item.id)
+    inv = db.scalar(select(WarehouseInventory).where(WarehouseInventory.item_id == item.id)
+                    .order_by(WarehouseInventory.id.desc()))
+    show = tok and (tok.status == "used" or (tok.status == "active" and checkin.awaiting_checkin(db, item)))
+    return {"qr": checkin.qr_out(tok) if show else None,
+            "stock_state": sm.stock_state(db, item),
+            "checkins": checkin.history(db, item.id),
+            "inventory": {"status": inv.status, "stored_at": dt(inv.stored_at), "released_at": dt(inv.released_at),
+                          "slot": inv.storage_slot.code} if inv else None}
 
 
 @router.post("/items/{item_id}/withdraw")
 def withdraw(item_id: int, user: User = Depends(seller_only), db: Session = Depends(get_db)):
     item = own_item(db, item_id, user)
     sm.transition(db, item, S.DRAFT, user, "owner", "seller withdrew to edit")
-    dropoff_svc.cancel_open_appointment(db, item)
+    checkin.revoke(db, item.id)  # 撤回後舊的入庫 QR 作廢，重新上架時會產生新的
     db.commit()
     return item_out(db, item, user, detail=True)
 
@@ -266,10 +296,10 @@ def withdraw(item_id: int, user: User = Depends(seller_only), db: Session = Depe
 @router.post("/items/{item_id}/cancel")
 def cancel_item(item_id: int, user: User = Depends(seller_only), db: Session = Depends(get_db)):
     item = own_item(db, item_id, user)
-    if item.status == S.PENDING:
-        sm._check_conditions(db, item, S.DRAFT)  # 已入庫報到者不可自行取消
+    if item.status == S.PENDING_REVIEW:
+        review_svc.close_pending(db, item, "seller", user, "賣家取消刊登")
     sm.transition(db, item, S.CANCELLED, user, "owner", "seller cancelled")
-    dropoff_svc.cancel_open_appointment(db, item)
+    checkin.revoke(db, item.id)
     db.commit()
     return item_out(db, item, user, detail=True)
 
@@ -288,86 +318,54 @@ def my_items(user: User = Depends(seller_only), db: Session = Depends(get_db)):
     out = []
     for it in items:
         d = item_out(db, it, user, detail=True)
-        a = db.scalar(select(DropoffAppointment).where(DropoffAppointment.item_id == it.id)
-                      .order_by(DropoffAppointment.id.desc()))
-        d["appointment"] = appointment_out(db, a, with_qr=bool(a and a.status == "booked")) if a and a.status != "cancelled" else None
+        d.update(_checkin_summary(db, it))
         ins = db.scalar(select(Inspection).where(Inspection.item_id == it.id).order_by(Inspection.id.desc()))
         d["inspection"] = inspection_out(ins) if ins else None
+        d["review"] = review_svc.review_out(review_svc.latest_review(db, it.id))
+        d["unread_messages"] = review_svc.unread_count(db, "seller", item_id=it.id)
         out.append(d)
     return out
 
 
-# ---------- 地下室入庫預約 ----------
-
-@router.get("/dropoff-slots")
-def dropoff_slots(dorm_area: str, user: User = Depends(seller_only), db: Session = Depends(get_db)):
-    slots = db.scalars(select(DropoffSlot).where(DropoffSlot.dorm_area == dorm_area)
-                       .order_by(DropoffSlot.date, DropoffSlot.start_time)).all()
-    used = dict(db.execute(select(DropoffAppointment.slot_id, func.count())
-                           .where(DropoffAppointment.status.in_(["booked", "checked_in"]))
-                           .group_by(DropoffAppointment.slot_id)).all())
-    return [{**dropoff_slot_out(s), "booked": used.get(s.id, 0), "past": dropoff_svc.slot_ended(s)} for s in slots]
+# ---------- My Review Status：審核結果與審核員私訊 ----------
+def _own_item_readonly(db: Session, item_id: int, user: User) -> Item:
+    item = db.get(Item, item_id)
+    if not item or item.seller_id != user.id:  # 只能看自己的商品；別人的商品一律 404
+        raise HTTPException(404, "找不到商品")
+    return item
 
 
-class AppointmentCreate(BaseModel):
-    item_id: int
-    slot_id: int
-
-
-@router.post("/appointments")
-def book_dropoff(body: AppointmentCreate, user: User = Depends(seller_only), db: Session = Depends(get_db)):
-    item = own_item(db, body.item_id, user)
-    if item.status != S.PENDING:
-        raise HTTPException(409, "請先完成刊登送出，再預約入庫")
-    # 鎖定時段列（PostgreSQL：FOR UPDATE；SQLite 已由 BEGIN IMMEDIATE 序列化），避免超額預約
-    slot = db.scalar(select(DropoffSlot).where(DropoffSlot.id == body.slot_id).with_for_update())
-    if not slot:
-        raise HTTPException(404, "時段不存在")
-    if dropoff_svc.slot_ended(slot):
-        raise HTTPException(400, "此時段已結束，請選擇其他時段")
-    exists = db.scalar(select(DropoffAppointment).where(DropoffAppointment.item_id == item.id,
-                                                        DropoffAppointment.status.in_(["booked", "checked_in"])))
-    if exists:
-        raise HTTPException(409, "此商品已有入庫預約")
-    booked = db.scalar(select(func.count()).select_from(DropoffAppointment).where(
-        DropoffAppointment.slot_id == slot.id, DropoffAppointment.status.in_(["booked", "checked_in"]))) or 0
-    if booked >= slot.capacity:
-        raise HTTPException(409, "此時段已額滿，請選擇其他時段")
-
-    # 預計儲位：同區域中尚未被佔用或預定的第一個儲位（實際儲位由 Staff 入庫時確認）
-    taken = set(db.scalars(select(Item.storage_slot_id).where(Item.storage_slot_id.is_not(None),
-                                                              Item.status.in_(list(S.IN_WAREHOUSE))))) | \
-        set(db.scalars(select(Item.planned_slot_id).where(Item.planned_slot_id.is_not(None), Item.status == S.PENDING)))
-    planned = db.scalar(select(StorageSlot).where(StorageSlot.zone == slot.dorm_area, StorageSlot.active == True,  # noqa: E712
-                                                  StorageSlot.id.not_in(taken or {0})).order_by(StorageSlot.code))
-    item.planned_slot_id = planned.id if planned else None
-
-    a = DropoffAppointment(item_id=item.id, seller_id=user.id, slot_id=slot.id)
-    db.add(a)
-    db.flush()
-    qr.issue(db, "dropoff", a.id, user.id)
-    if not user.dorm_area:
-        user.dorm_area = slot.dorm_area
-    sm.log(db, user, "dropoff_booked", item.id, detail=f"slot {slot.id}")
-    db.add(Notification(user_id=user.id, title="入庫預約成功",
-                        body=f"{slot.date.isoformat()} {slot.start_time}–{slot.end_time} 請攜帶「{item.title}」與 QR Code 至{slot.location or slot.dorm_area + '地下室'}。"))
+@router.get("/items/{item_id}/review")
+def review_status(item_id: int, user: User = Depends(seller_only), db: Session = Depends(get_db)):
+    """賣家查看審核狀態、拒絕原因、補件要求、審核歷史，以及與審核員的對話（讀取時把審核員訊息標記為已讀）。"""
+    item = _own_item_readonly(db, item_id, user)
+    review_svc.mark_read(db, item.id, "seller")
     db.commit()
-    return {"appointment": appointment_out(db, a), "item": item_out(db, item, user, detail=True)}
+    rows = db.scalars(select(review_svc.ProductReview).where(review_svc.ProductReview.item_id == item.id)
+                      .order_by(review_svc.ProductReview.id.desc())).all()
+    return {"item": item_out(db, item, user, detail=True), **_checkin_summary(db, item),
+            "reviews": [review_svc.review_out(r) for r in rows],
+            "history": review_svc.item_history(db, item.id),
+            "messages": review_svc.messages(db, item.id),
+            "can_message": review_svc.has_submission(db, item.id),
+            "can_edit": item.status in S.EDITABLE,
+            "can_resubmit": item.status == S.REVISION_REQUESTED}
 
 
-@router.delete("/appointments/{appt_id}")
-def cancel_dropoff(appt_id: int, user: User = Depends(seller_only), db: Session = Depends(get_db)):
-    a = db.get(DropoffAppointment, appt_id)
-    if not a or a.seller_id != user.id:
-        raise HTTPException(404, "找不到預約")
-    # 與工作人員報到相同的取鎖順序：先商品、再預約，並讀取最新狀態
-    sm.lock_item(db, a.item_id)
-    a = db.scalar(select(DropoffAppointment).where(DropoffAppointment.id == appt_id).with_for_update()
-                  .execution_options(populate_existing=True))
-    if a.status != "booked":
-        raise HTTPException(409, "已報到的預約無法取消")
-    a.status = "cancelled"
-    qr.revoke_for(db, "dropoff", a.id)
-    a.item.planned_slot_id = None
+class MessageBody(BaseModel):
+    body: str = Field(min_length=1, max_length=1000)
+
+
+@router.post("/items/{item_id}/messages")
+def send_message(item_id: int, body: MessageBody, user: User = Depends(seller_only), db: Session = Depends(get_db)):
+    """賣家針對自己的刊登申請傳訊息給審核員。"""
+    item = _own_item_readonly(db, item_id, user)
+    msg = review_svc.send_message(db, item, body.body, seller=user)
     db.commit()
-    return {"ok": True}
+    return review_svc.message_out(msg)
+
+
+@router.get("/review-inbox")
+def review_inbox(user: User = Depends(seller_only), db: Session = Depends(get_db)):
+    """賣家所有商品的審核員未讀訊息數量（顯示在賣家中心）。"""
+    return {"unread": review_svc.unread_count(db, "seller", seller_id=user.id)}

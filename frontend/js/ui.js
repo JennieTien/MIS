@@ -18,6 +18,7 @@ const P = {
   bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
   lock: '<rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
+  download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
   qr: '<rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><path d="M14 14h2v2h-2zM18 14h2M14 18h2M18 18h2v2"/>',
   ruler: '<path d="m3 17 14-14 4 4L7 21z"/><path d="m7 13 2 2M10 10l2 2M13 7l2 2"/>',
   spark: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/>',
@@ -53,13 +54,36 @@ export function stars(n, max = 5) {
 }
 
 const ITEM_STATUS_TONE = {
-  draft: "", pending_inspection: "warn", stored: "info", available: "ok", reserved: "info",
+  draft: "", pending_review: "info", revision_requested: "warn", review_rejected: "bad",
+  listed: "ok", stored: "ok", available: "ok", reserved: "info",
   sold: "", picked_up: "", rejected: "bad", donation: "warn", cancelled: "",
 };
 export const ITEM_STATUS_LABEL = {
-  draft: "草稿", pending_inspection: "待入庫品管", stored: "已入庫", available: "可預訂", reserved: "已預訂",
-  sold: "已售出", picked_up: "已取貨", rejected: "品管未通過", donation: "轉捐贈／回收", cancelled: "已取消",
+  draft: "草稿 Draft", pending_review: "等待審核 Pending Review", revision_requested: "需要修改 Revision Requested",
+  review_rejected: "審核未通過 Rejected", listed: "審核通過・等待入庫", stored: "已入庫・待品管", available: "可預訂",
+  reserved: "已預訂", sold: "已售出", picked_up: "已取貨", rejected: "品管未通過", donation: "轉捐贈／回收", cancelled: "已取消",
 };
+// 庫存狀態（與商品狀態分開；審核通過可以預訂，但不代表已入庫）
+const STOCK_TONE = { not_received: "warn", arrived: "warn", stored_pending_qc: "info", in_stock: "ok", released: "" };
+export const STOCK_LABEL = { not_received: "尚未入庫", arrived: "已報到・待確認交付", stored_pending_qc: "已入庫・待品管",
+  in_stock: "已入庫・品管通過", released: "已出庫" };
+export const stockBadge = (s) => (STOCK_LABEL[s] ? `<span class="badge ${STOCK_TONE[s] ?? ""}">${esc(STOCK_LABEL[s])}</span>` : "");
+export const REVIEW_LABEL = { pending: "等待審核", approved: "審核通過", rejected: "審核未通過", revision_requested: "要求補件", withdrawn: "已取消申請" };
+// 入庫進度（賣家看得懂的說明）。r 為 /api/seller/items 或 /checkin 回傳的 checkins、inventory
+export function checkinStatusHTML(it, r = it) {
+  const arrived = (r.checkins || []).find((c) => c.status === "arrived");
+  const slot = r.inventory?.slot || it.location?.code;
+  if (["draft", "pending_review", "revision_requested", "review_rejected"].includes(it.status)) return "審核通過後才會產生入庫 QR Code";
+  if (it.status === "listed" || (it.status === "reserved" && ["not_received", "arrived"].includes(it.stock_state)))
+    return arrived ? '<span class="badge warn">已報到・待工作人員確認放入儲位</span>' : "尚未入庫・請帶商品到倉庫掃描 QR Code";
+  if (it.status === "reserved" && it.stock_state === "stored_pending_qc") return `已入庫${slot ? `（儲位 ${esc(slot)}）` : ""}・等待人工品管`;
+  if (it.status === "stored") return `已入庫${slot ? `（儲位 ${esc(slot)}）` : ""}・等待人工品管`;
+  if (["available", "reserved"].includes(it.status)) return `已入庫${slot ? `・儲位 ${esc(slot)}` : ""}`;
+  if (["sold", "picked_up"].includes(it.status)) return "已交付買家・已出庫";
+  if (it.status === "rejected") return "品管未通過・已移出可售庫存";
+  return "—";
+}
+
 export const statusBadge = (s) => `<span class="badge ${ITEM_STATUS_TONE[s] ?? ""}">${esc(ITEM_STATUS_LABEL[s] || s)}</span>`;
 
 const RES_TONE = { active: "info", handed_over: "warn", completed: "ok", cancelled: "", no_show: "bad" };
@@ -79,17 +103,17 @@ export const gradeBadge = (g) => (g ? `<span class="badge info">${esc(GRADE_EN[g
 
 export const USAGE = { lt1: "一年內", "1to2": "1–2 年", gt2: "2 年以上" };
 export const ACCESSORIES = { full: "完整", partial: "部分", none: "無" };
-export const FUNC_STATUS = { normal: "正常", partial: "部分異常", not_tested: "尚未測試" };
+export const FUNC_STATUS = { normal: "正常", partial: "部分異常", not_tested: "尚未測試", not_applicable: "不適用" };
 export const DIMS_SOURCE = { ar: "AR 測量", ar_edited: "AR 測量後手動修正", manual: "賣家手動測量", staff: "工作人員實測" };
 
 // 尺寸可信度：依量測方式的固定規則（不是演算法算出的機率）。AR 量到小於 10 cm 的邊，相對誤差較大。
 export function dimsConfidence(d) {
   if (!d?.source || !d.length) return null;
-  if (d.source === "staff") return { level: "高", note: "工作人員入庫時以捲尺實測" };
-  if (d.source === "manual" || d.source === "ar_edited") return { level: "中", note: "賣家自行測量，入庫時由工作人員複核" };
+  if (d.source === "staff") return { level: "高", note: "工作人員品管時以捲尺實測" };
+  if (d.source === "manual" || d.source === "ar_edited") return { level: "中", note: "賣家自行測量，品管時由工作人員複核" };
   const small = [d.length, d.width, d.height].some((v) => v < 10);
-  return small ? { level: "低", note: "AR 估算，小於 10 cm 的邊誤差相對較大，入庫時由工作人員複核" }
-    : { level: "中", note: "AR 估算，誤差約數公分，入庫時由工作人員複核" };
+  return small ? { level: "低", note: "AR 估算，小於 10 cm 的邊誤差相對較大，品管時由工作人員複核" }
+    : { level: "中", note: "AR 估算，誤差約數公分，品管時由工作人員複核" };
 }
 export const dimsSourceText = (d) => {
   const c = dimsConfidence(d);
@@ -210,7 +234,7 @@ export function productCard(it, { compare = null } = {}) {
       <div class="name">${esc(it.title)}</div>
       <div class="price">${price(it)}</div>
       <div class="dims">${dims(it.dims)}</div>
-      <div class="badges">${gradeBadge(it.grade)}${funcBadge(it.function_test)}${it.status !== "available" ? statusBadge(it.status) : ""}</div>
+      <div class="badges">${gradeBadge(it.grade)}${funcBadge(it.function_test)}${it.status === "reserved" || it.status === "sold" || it.status === "picked_up" ? statusBadge(it.status) : stockBadge(it.stock_state)}</div>
     </div></a>`;
   if (!compare) return card;
   // 規格比較：卡片右上角的切換鈕（放在連結外面，避免點擊時跳到商品頁）

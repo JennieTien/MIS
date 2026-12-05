@@ -17,7 +17,7 @@ from backend import seed
 from backend.database import Base, make_engine
 from backend.routers import seller as seller_router
 from backend.services import ai_status, ai_vision
-from conftest import png_bytes
+from conftest import png_bytes, publish
 from test_flows import _create_listing
 
 
@@ -161,7 +161,7 @@ def test_ar_measurement_recorded_and_editable(client, H):
     # 送出後，工作人員可看到 AR 原始值作參考；一般買家看不到
     client.post(f"/api/seller/items/{iid}/ai/describe", headers=H["seller"])
     client.patch(f"/api/seller/items/{iid}", headers=H["seller"], json={"description_confirmed": True})
-    assert client.post(f"/api/seller/items/{iid}/submit", headers=H["seller"]).status_code == 200
+    assert publish(client, iid, H["seller"]).status_code == 200
     staff_view = client.get(f"/api/items/{iid}", headers=H["staff"]).json()
     assert staff_view["ai_reference"]["ar"]["length_cm"] == 31.2
     assert staff_view["ai_reference"]["ar"]["provider"] == "webxr-hit-test"

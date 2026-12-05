@@ -4,27 +4,27 @@
 """
 import threading
 
-from conftest import login
+from conftest import login, publish
 from test_flows import _create_listing
-from test_phase2 import _book, _free_slot, _new_slot
+from test_phase2 import PASS
 
 FUTURE = "2030-09-01"
 
 
 def _available(client, H, seller, title, donate=False, price=300):
-    """建立一件真正經過入庫與品管、狀態為 available 的商品。"""
+    """建立一件真正經過上架、QR 入庫報到、確認放入儲位與人工品管，狀態為 available 的商品。"""
     iid = _create_listing(client, seller, title=title, price=price)
     if donate:
         assert client.patch(f"/api/seller/items/{iid}", headers=seller, json={"listing_type": "donate"}).json()["price"] == 0
     client.post(f"/api/seller/items/{iid}/ai/describe", headers=seller)
     client.patch(f"/api/seller/items/{iid}", headers=seller, json={"description_confirmed": True})
-    assert client.post(f"/api/seller/items/{iid}/submit", headers=seller).status_code == 200
-    slot = _new_slot(client, H, capacity=5, date="2027-06-24")
-    appt = _book(client, seller, iid, slot["id"]).json()["appointment"]
-    client.post(f"/api/staff/dropoffs/{appt['id']}/check-in", headers=H["staff"], json={"code": appt["qr"]["code"]})
-    r = client.post(f"/api/staff/items/{iid}/inspection", headers=H["staff"], json={
-        "length_cm": 40, "width_cm": 40, "height_cm": 100, "function_test": "passed", "grade": "B", "result": "pass",
-        "storage_slot_id": _free_slot(client, H)["id"]})
+    r = publish(client, iid, seller)
+    assert r.status_code == 200, r.text
+    rec = client.post("/api/warehouse/scan", headers=H["staff"], json={"code": r.json()["qr"]["code"]}).json()["record"]
+    slot = next(s for s in client.get("/api/staff/storage-slots?zone=山上", headers=H["staff"]).json() if not s["item_id"])
+    assert client.post(f"/api/warehouse/checkins/{rec['id']}/confirm", headers=H["staff"],
+                       json={"storage_slot_id": slot["id"]}).status_code == 200
+    r = client.post(f"/api/staff/items/{iid}/inspection", headers=H["staff"], json={**PASS, "height_cm": 100})
     assert r.status_code == 200 and r.json()["item"]["status"] == "available", r.text
     return iid
 

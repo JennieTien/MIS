@@ -2,6 +2,8 @@ import { get, post } from "../api.js";
 import { navigate } from "../app.js";
 import { GRADE_LABEL, FUNC_LABEL, dims, esc, icon, locationText, price, run, thumb } from "../ui.js";
 
+const OK = ["listed", "stored", "available"];  // 可預訂的商品狀態（與後端 ItemStatus.RESERVABLE 一致）
+
 export async function render(view, { id }) {
   view.className = "view narrow";
   const [it, mine, ov] = await Promise.all([get(`/api/items/${id}`), get("/api/buyer/reservations"), get("/api/overview")]);
@@ -24,9 +26,10 @@ export async function render(view, { id }) {
         <li>${esc(ov.no_show_rule || "")}</li>
       </ul>
     </div>
-    ${it.status !== "available" ? `<div class="notice warn" style="margin-top:14px">此商品目前無法預訂（${esc(it.status_label)}）。</div>` : ""}
+    ${!OK.includes(it.status) ? `<div class="notice warn" style="margin-top:14px">此商品目前無法預訂（${esc(it.status_label)}）。</div>` : ""}
+    ${OK.includes(it.status) && it.stock_state !== "in_stock" ? `<div class="notice small" style="margin-top:14px">此商品已通過上架審核，但尚未完成入庫與品管（${esc(it.stock_label)}）。完成後才能在 Open Day 取貨；若品管未通過，預訂會自動取消並退款。</div>` : ""}
     ${full ? `<div class="notice warn" style="margin-top:14px">您已達預訂上限，請先完成取貨或取消其他預訂。</div>` : ""}
-    <button class="btn block lg" id="go" style="margin-top:18px" ${it.status !== "available" || full || it.is_owner ? "disabled" : ""}>確認預訂</button>`;
+    <button class="btn block lg" id="go" style="margin-top:18px" ${!OK.includes(it.status) || full || it.is_owner ? "disabled" : ""}>確認預訂</button>`;
 
   view.querySelector("#go").addEventListener("click", (e) => run(e.currentTarget, async () => {
     const r = await post("/api/buyer/reservations", { item_id: it.id });

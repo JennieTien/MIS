@@ -19,7 +19,7 @@ export async function render(view, { query }) {
   const [cats, ov] = await Promise.all([get("/api/categories"), get("/api/overview")]);
   const f = {
     q: query.get("q") || "", category: query.get("category") || "", grade: "", price: "", size: "",
-    len: "", wid: "", hei: "", status: "available", func: "", sort: "new",
+    len: "", wid: "", hei: "", status: "listed,stored,available", func: "", sort: "new",
   };
   const compare = loadCompare();
   let shown = [];
@@ -56,7 +56,7 @@ export async function render(view, { query }) {
       sel("f-grade", { "": "外觀 Condition", A: GRADE_LABEL.A, B: GRADE_LABEL.B, C: GRADE_LABEL.C }, f.grade, "外觀狀況") +
       sel("f-size", SIZE, f.size, "尺寸") +
       sel("f-func", { "": "功能測試", passed: FUNC_LABEL.passed, not_tested: FUNC_LABEL.not_tested }, f.func, "功能測試") +
-      sel("f-status", { available: "可預訂 Available", "available,reserved": "含已預訂 Reserved", "sold,picked_up": "已完成" }, f.status, "供應狀態") +
+      sel("f-status", { "listed,stored,available": "可預訂 Available", available: "已入庫・品管通過", "listed,stored,available,reserved": "含已預訂 Reserved", "sold,picked_up": "已完成" }, f.status, "供應狀態") +
       sel("f-sort", { new: "最新上架", price_asc: "價格低→高", price_desc: "價格高→低" }, f.sort, "排序");
     const bind = (id, key) => view.querySelector("#" + id).addEventListener("change", (e) => { f[key] = e.target.value; drawFilters(); load(); });
     bind("f-cat", "category"); bind("f-price", "price"); bind("f-grade", "grade");

@@ -2,7 +2,7 @@ import { del, get, patch, post, put, api } from "../api.js";
 import { ITEM_STATUS_LABEL, RES_LABEL, confirmDialog, esc, fmtDate, fmtDateTime, icon, modal, price, resBadge, run, slotText,
   statusBadge, toast } from "../ui.js";
 
-const TABS = [["overview", "總覽"], ["dates", "日期與規則"], ["openday", "Open Day"], ["dropoff", "入庫時段"], ["slots", "地下室儲位"],
+const TABS = [["overview", "總覽"], ["dates", "日期與規則"], ["openday", "Open Day"], ["warehouse", "入庫報到・閘門"], ["slots", "地下室儲位"],
   ["cats", "商品分類"], ["items", "商品"], ["orders", "訂單"], ["users", "使用者權限"], ["insp", "品管紀錄"], ["notify", "系統通知"],
   ["pay", "模擬交易紀錄"], ["audit", "稽核紀錄"]];
 
@@ -21,7 +21,7 @@ function bindCap(p, base, reload) {
     toast("名額已更新"); reload();
   })));
 }
-const KIND_LABEL = { listing: "上架截止（全體）", dropoff_missing: "尚未預約入庫", dropoff_day: "明天入庫", pickup: "開學前確認預訂" };
+const KIND_LABEL = { listing: "上架截止（全體）", checkin_missing: "已上架尚未入庫", dropoff_missing: "尚未預約入庫（舊）", dropoff_day: "明天入庫（舊）", pickup: "開學前確認預訂" };
 
 // datetime-local <-> ISO(+08:00)
 const toLocal = (iso) => (iso ? iso.slice(0, 16) : "");
@@ -46,7 +46,7 @@ const PANELS = {
     const s = await get("/api/admin/stats");
     const n = (k) => s.items[k] || 0;
     p.innerHTML = `<div class="stat-grid">
-      ${[["待入庫品管", n("pending_inspection")], ["可預訂", n("available")], ["已預訂", n("reserved")], ["已售出／取貨", n("sold") + n("picked_up")],
+      ${[["已上架・尚未入庫", n("listed")], ["已入庫・待品管", n("stored")], ["可預訂", n("available")], ["已預訂", n("reserved")], ["已售出／取貨", n("sold") + n("picked_up")],
          ["草稿", n("draft")], ["品管未通過", n("rejected")], ["使用者", s.users], ["模擬交易總額", `NT$ ${s.mock_payment_total.toLocaleString()}`]]
         .map(([l, v]) => `<div class="stat"><div class="n">${v}</div><div class="l">${l}</div></div>`).join("")}</div>
       <div class="section-head"><h2>訂單狀態</h2></div>
@@ -93,7 +93,7 @@ const PANELS = {
       <button class="btn" id="save">儲存設定</button></div>
     <div class="card stack" style="margin-top:14px">
       <div class="row between"><div class="card-title">自動提醒</div><button class="btn ghost sm" id="rem-run">立即檢查並發送</button></div>
-      <p class="small muted" style="margin:0">系統每小時檢查一次：上架截止前提醒全體同學、退宿前提醒尚未預約入庫的賣家、入庫前一天提醒賣家、開學前提醒買家確認預訂。每則提醒只會發送一次。</p>
+      <p class="small muted" style="margin:0">系統每小時檢查一次：上架截止前提醒全體同學、退宿前提醒「已上架但尚未到倉庫報到」的賣家、開學前提醒買家確認預訂。每則提醒只會發送一次。</p>
       <div id="rem-log"></div></div>`;
     const drawLog = async () => {
       const logs = await get("/api/admin/reminders");
@@ -103,7 +103,7 @@ const PANELS = {
     drawLog();
     p.querySelector("#rem-run").addEventListener("click", (e) => run(e.currentTarget, async () => {
       const r = await post("/api/admin/reminders/run", {});
-      const n = r.listing + r.dropoff_missing + r.dropoff_day + r.pickup;
+      const n = r.listing + r.checkin_missing + r.pickup;
       toast(r.enabled === false ? "自動提醒已關閉" : n ? `已發送 ${n} 則提醒` : "目前沒有需要發送的提醒");
       drawLog();
     }));
@@ -160,45 +160,27 @@ const PANELS = {
     }));
   },
 
-  async dropoff(p, reload) {
-    const [slots, appts] = await Promise.all([get("/api/admin/dropoff-slots"), get("/api/admin/dropoff-appointments")]);
-    p.innerHTML = `<div class="card stack"><div class="card-title">產生退宿週入庫時段（週一至週五）</div>
-      <div class="form-grid three"><div class="field"><label>退宿週星期一</label><input class="input" type="date" id="w"></div>
-        <div class="field"><label>開始</label><input class="input" type="time" id="s" value="12:00"></div>
-        <div class="field"><label>結束</label><input class="input" type="time" id="e" value="13:00"></div>
-        <div class="field"><label>每時段人數上限</label><input class="input" type="number" id="c" value="30"></div>
-        <div class="field"><label>山上投遞地點</label><input class="input" id="lu" value="山上宿舍地下室"></div>
-        <div class="field"><label>山下投遞地點</label><input class="input" id="ld" value="山下宿舍地下室"></div></div>
-      <button class="btn" id="gen">產生時段</button></div>
-      <div class="card stack" style="margin-top:14px"><div class="card-title">新增單一入庫時段</div>
-      <div class="form-grid three"><div class="field"><label>宿舍</label><select class="select" id="oa"><option>山上</option><option>山下</option></select></div>
-        <div class="field"><label>日期</label><input class="input" type="date" id="od"></div>
-        <div class="field"><label>人數上限</label><input class="input" type="number" id="oc" value="30" min="1"></div>
-        <div class="field"><label>開始</label><input class="input" type="time" id="os" value="12:00"></div>
-        <div class="field"><label>結束</label><input class="input" type="time" id="oe" value="13:00"></div>
-        <div class="field"><label>地點</label><input class="input" id="ol" placeholder="留白則為「宿舍地下室」"></div></div>
-      <button class="btn" id="one">新增時段</button></div>
-      <div class="section-head"><h2>入庫時段</h2></div>
-      ${table(["日期", "宿舍", "時段", "地點", "已預約 / 上限", ""], slots.map((s) => `<tr><td>${fmtDate(s.date)}</td><td>${esc(s.dorm_area)}</td><td>${esc(s.start)}–${esc(s.end)}</td><td>${esc(s.location)}</td><td>${capCell(s)}</td>
-        <td><button class="btn ghost sm" data-del="${s.id}">刪除</button></td></tr>`))}
-      <div class="section-head"><h2>入庫預約</h2></div>
-      ${table(["#", "商品", "賣家", "時段", "狀態"], appts.map((a) => `<tr><td>${a.id}</td><td>${esc(a.item_title)}</td><td>${esc(a.seller)}</td><td>${slotText(a.slot)}・${esc(a.slot.dorm_area)}</td>
-        <td><span class="badge ${a.status === "checked_in" ? "ok" : a.status === "booked" ? "info" : ""}">${{ booked: "待報到", checked_in: "已報到", cancelled: "已取消" }[a.status]}</span></td></tr>`))}`;
-    const g = (id) => p.querySelector("#" + id);
-    g("gen").addEventListener("click", (e) => run(e.currentTarget, async () => {
-      if (!g("w").value) throw new Error("請選擇退宿週的星期一");
-      const r = await post("/api/admin/dropoff-slots/week", { week_start: g("w").value, start_time: g("s").value, end_time: g("e").value,
-        capacity: +g("c").value, locations: { "山上": g("lu").value, "山下": g("ld").value } });
-      toast(`已產生 ${r.created} 個時段`); reload();
-    }));
-    p.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => run(b, async () => { await del(`/api/admin/dropoff-slots/${b.dataset.del}`); reload(); })));
-    g("one").addEventListener("click", (e) => run(e.currentTarget, async () => {
-      if (!g("od").value) throw new Error("請選擇日期");
-      await post("/api/admin/dropoff-slots", { dorm_area: g("oa").value, date: g("od").value, start_time: g("os").value,
-        end_time: g("oe").value, capacity: +g("oc").value, location: g("ol").value.trim() });
-      toast("已新增時段"); reload();
-    }));
-    bindCap(p, "/api/admin/dropoff-slots", reload);
+  async warehouse(p) {
+    const [g, recs, logs] = await Promise.all([get("/api/warehouse/gate"), get("/api/warehouse/checkins?status=all"), get("/api/warehouse/gate-logs?limit=300")]);
+    const denied = logs.filter((l) => l.result === "denied").length;
+    p.innerHTML = `${g.is_mock ? `<div class="notice warn small"><strong>Mock Gate Demo</strong>：閘門 ${esc(g.gate_id)} 目前使用模擬控制器，沒有連接實體閘門。
+        接上實體設備需實作 Gate Controller（見 backend/services/gate.py）並設定 DX_GATE_CONTROLLER。</div>`
+        : `<div class="notice small">閘門控制器：${esc(g.label || g.controller)}（${esc(g.gate_id)}）</div>`}
+      <div class="stat-grid" style="margin-top:12px">
+        ${[["待確認交付", recs.filter((r) => r.status === "arrived").length], ["已確認入庫", recs.filter((r) => r.status === "confirmed").length],
+           ["已取消報到", recs.filter((r) => r.status === "cancelled").length], ["拒絕的掃描", denied]]
+          .map(([l, v]) => `<div class="stat"><div class="n">${v}</div><div class="l">${l}</div></div>`).join("")}</div>
+      <p class="small muted">賣家上架後自動產生入庫 QR Code，不需預約入庫時段；確認交付與品管請到 <a href="#/staff">Staff Dashboard</a>。</p>
+      <div class="section-head"><h2>報到紀錄</h2></div>
+      ${table(["報到時間", "商品", "賣家", "閘門", "結果", "儲位", "確認時間"], recs.map((c) => `<tr><td class="small">${fmtDateTime(c.scanned_at)}</td>
+        <td>#${c.item.id} ${esc(c.item.title)}</td><td class="small">${esc(c.item.seller)}</td><td class="small">${esc(c.gate_id)}</td>
+        <td>${{ arrived: '<span class="badge warn">已報到・待確認</span>', confirmed: '<span class="badge ok">已入庫</span>', cancelled: `<span class="badge">已取消</span><div class="tiny muted">${esc(c.note)}</div>` }[c.status]}</td>
+        <td>${esc(c.storage_slot?.code || "—")}</td><td class="small">${fmtDateTime(c.confirmed_at) || "—"}</td></tr>`))}
+      <div class="section-head"><h2>閘門掃描紀錄</h2></div>
+      ${table(["時間", "閘門", "結果", "原因", "商品", "開門"], logs.map((l) => `<tr><td class="small">${fmtDateTime(l.created_at)}</td>
+        <td class="small">${esc(l.gate_id)}<div class="tiny muted">${esc(l.controller)}</div></td>
+        <td>${l.result === "granted" ? '<span class="badge ok">驗證成功</span>' : '<span class="badge bad">拒絕</span>'}</td><td class="small">${esc(l.reason)}</td>
+        <td class="small">${l.item_id ? `#${l.item_id}` : "—"}</td><td class="small">${l.opened ? "已開啟" : "未開啟"}</td></tr>`))}`;
   },
 
   async slots(p, reload) {

@@ -10,8 +10,7 @@ from sqlalchemy import func, select
 from backend.database import SessionLocal
 from backend.models import AuditLog, Inspection, MockPayment, Notification, QRToken, Reservation
 from conftest import login
-from test_flows import _create_listing
-from test_phase2 import _book, _new_slot
+from test_phase2 import _stored
 from test_phase4 import _available, _pickup_slot, _reserve
 
 
@@ -92,7 +91,8 @@ def test_admin_delist_and_reserve_at_same_time_are_consistent(client, H):
         iid = _available(client, H, seller, f"回歸 下架預訂 {k}")
         codes = _race(lambda: client.post(f"/api/admin/items/{iid}/status", headers=H["admin"], json={"to": "stored"}),
                       lambda: client.post("/api/buyer/reservations", headers=buyer, json={"item_id": iid}))
-        assert sorted(codes) in ([200, 404], [200, 409]), codes
+        # 已入庫、待品管（stored）也可以預訂，所以兩者可能都成功（先改 stored 再預訂）
+        assert sorted(codes) in ([200, 200], [200, 404], [200, 409]), codes
         with SessionLocal() as db:
             open_res = db.scalar(select(func.count()).select_from(Reservation).where(
                 Reservation.item_id == iid, Reservation.status.in_(["active", "handed_over"])))
@@ -105,17 +105,10 @@ def test_two_staff_inspecting_same_item_only_one_succeeds(client, H):
     seller, staff2 = login(client, "qa.r.seller5@g.nccu.edu.tw"), login(client, "qa.r.staff@g.nccu.edu.tw")
     client.patch(f"/api/admin/users/{client.get('/api/auth/me', headers=staff2).json()['id']}", headers=H["admin"],
                  json={"roles": ["staff"]})
-    iid = _create_listing(client, seller, title="回歸 同時品管", price=300)
-    client.post(f"/api/seller/items/{iid}/ai/describe", headers=seller)
-    client.patch(f"/api/seller/items/{iid}", headers=seller, json={"description_confirmed": True})
-    client.post(f"/api/seller/items/{iid}/submit", headers=seller)
-    appt = _book(client, seller, iid, _new_slot(client, H, capacity=5, date="2027-06-24")["id"]).json()["appointment"]
-    client.post(f"/api/staff/dropoffs/{appt['id']}/check-in", headers=H["staff"], json={"code": appt["qr"]["code"]})
-    free = [s["id"] for s in client.get("/api/staff/storage-slots?zone=山上", headers=H["staff"]).json()
-            if not s["item_id"] and not s["planned_item_id"]][:2]
+    iid = _stored(client, H, seller, "回歸 同時品管", price=300)
     body = {"length_cm": 40, "width_cm": 40, "height_cm": 100, "function_test": "passed", "grade": "B", "result": "pass"}
-    codes = _race(lambda: client.post(f"/api/staff/items/{iid}/inspection", headers=H["staff"], json={**body, "storage_slot_id": free[0]}),
-                  lambda: client.post(f"/api/staff/items/{iid}/inspection", headers=staff2, json={**body, "storage_slot_id": free[1]}))
+    codes = _race(lambda: client.post(f"/api/staff/items/{iid}/inspection", headers=H["staff"], json=body),
+                  lambda: client.post(f"/api/staff/items/{iid}/inspection", headers=staff2, json=body))
     assert sorted(codes) == [200, 409], codes
     assert _count(Inspection, Inspection.item_id == iid) == 1
     assert _count(AuditLog, AuditLog.item_id == iid, AuditLog.to_status == "available") == 1
@@ -138,6 +131,7 @@ def test_wrong_qr_reports_mismatch_before_payment(client, H):
 def test_qr_scanner_library_served_locally(client):
     """問題 #8：相機掃描元件 jsQR 曾從外部 CDN 載入，現場網路不穩時無法掃描。"""
     assert client.get("/js/vendor/jsQR.js").status_code == 200
-    staff_js = client.get("/js/pages/staff.js").text
-    assert "cdn.jsdelivr" not in staff_js and "/js/vendor/jsQR.js" in staff_js
+    scanner_js = client.get("/js/scanner.js").text
+    assert "cdn.jsdelivr" not in scanner_js and "/js/vendor/jsQR.js" in scanner_js
+    assert "../scanner.js" in client.get("/js/pages/staff.js").text and "../scanner.js" in client.get("/js/pages/checkin.js").text
     assert client.get("/favicon.svg").status_code == 200  # 問題 #9：每頁都有 favicon 404

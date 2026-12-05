@@ -22,7 +22,7 @@ export async function render(view) {
     <div class="section-head"><h2>想捐贈物品？</h2></div>
     <ol class="steps">
       <li><div class="n">1</div><div><strong>上架時選「免費捐贈 Donate」</strong><div class="small muted">拍照、填寫物品狀況，價格固定為 NT$0</div></div></li>
-      <li><div class="n">2</div><div><strong>預約入庫時段</strong><div class="small muted">退宿週把物品帶到宿舍地下室，由工作人員品管入庫</div></div></li>
+      <li><div class="n">2</div><div><strong>帶著入庫 QR Code 到倉庫報到</strong><div class="small muted">上架後自動產生 QR Code，不需預約時段；工作人員確認放入儲位並品管後開放領取</div></div></li>
       <li><div class="n">3</div><div><strong>開學 Open Day 由學弟妹領取</strong><div class="small muted">領取後你會收到通知</div></div></li>
     </ol>
     <p class="small muted">品管未通過、不適合出售的物品，工作人員也可能建議改為捐贈或環保回收。</p>

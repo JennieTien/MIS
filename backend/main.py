@@ -7,7 +7,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import AI_PROVIDER, DEV_MODE, FRONTEND_DIR, REMINDER_INTERVAL_MIN, UPLOAD_DIR
 from .database import SessionLocal
-from .routers import admin, auth_routes, buyer, public, seller, staff
+from .routers import admin, auth_routes, buyer, public, reviewer, seller, staff, warehouse
 from .seed import init_db
 from .services.reminders import run_reminders
 
@@ -42,7 +42,8 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="NCCU Dorm Market", lifespan=lifespan)
 
-for r in (auth_routes.router, public.router, seller.router, buyer.router, staff.router, admin.router):
+for r in (auth_routes.router, public.router, seller.router, buyer.router, staff.router, warehouse.router, admin.router,
+          reviewer.router):
     app.include_router(r)
 
 

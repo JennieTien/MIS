@@ -12,7 +12,8 @@ export const session = {
 };
 
 export async function api(path, { method = "GET", body, form } = {}) {
-  const headers = {};
+  // X-Requested-With：審核後台等使用 Cookie Session 的 API 用來擋跨站請求（CSRF）
+  const headers = { "X-Requested-With": "XMLHttpRequest" };
   if (session.token) headers.Authorization = `Bearer ${session.token}`;
   let payload;
   if (form) payload = form;
@@ -29,7 +30,8 @@ export async function api(path, { method = "GET", body, form } = {}) {
   if (!res.ok) {
     let msg = (data && data.detail) || `發生錯誤（${res.status}）`;
     if (Array.isArray(msg)) msg = msg.map((d) => d.msg).join("；");
-    if (res.status === 401 && session.token) { session.token = null; session.user = null; }
+    // 審核後台使用獨立的 Cookie Session：它的 401 不代表一般使用者的登入失效
+    if (res.status === 401 && session.token && !path.startsWith("/api/reviewer")) { session.token = null; session.user = null; }
     throw new ApiError(res.status, msg);
   }
   return data;

@@ -14,6 +14,10 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_FROM: ${SMTP_FROM:-}
+      # 商品審核員共用帳號：只設定密碼雜湊（python -m backend.reviewer_auth 產生），不要放明碼
+      DX_REVIEWER_USERNAME: ${DX_REVIEWER_USERNAME:-reviewer}
+      DX_REVIEWER_PASSWORD_HASH: ${DX_REVIEWER_PASSWORD_HASH:-}
+      DX_COOKIE_SECURE: ${DX_COOKIE_SECURE:-1}
     volumes:
       - dorm_exchange_data:/app/data
     ports:

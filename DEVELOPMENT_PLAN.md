@@ -2,7 +2,7 @@
 
 對照專案規格書檢查專案後的紀錄：專案架構、資料庫設計、目前進度與開發順序。
 
-- **最後更新**：2026-12-04（Phase 4 完成，待確認）
+- **最後更新**：2026-12-05（新增：獨立審核帳號與人工商品審核，待確認）
 - **團隊已決定**：保留現有技術架構、維持現在的藍灰配色、首頁直接打開市集（不另做介紹頁）
 
 **狀態標示**
@@ -29,21 +29,27 @@ MIS/
 │  ├─ export_schema.py        由 models.py 產生 docs/schema_postgres.sql
 │  ├─ state_machine.py        商品狀態機：每種狀態轉換由誰執行、需要什麼條件
 │  ├─ auth.py                 政大信箱驗證、登入 token、角色檢查
+│  ├─ reviewer_auth.py        商品審核員共用帳號：登入、Session Cookie、鎖定、密碼雜湊工具
 │  ├─ serializers.py          API 輸出格式（含儲位公開規則）
 │  ├─ settings_store.py       系統設定（日期、上限…）讀寫
 │  ├─ routers/                API
 │  │  ├─ auth_routes.py       寄送驗證碼、驗證、個人資料
 │  │  ├─ public.py            市集、商品、類別、總覽、通知、Open Day 活動資訊、交易紀錄
-│  │  ├─ seller.py            刊登、照片、AI、建議價、AR 量測紀錄、入庫預約
+│  │  ├─ seller.py            刊登、照片、AI、建議價、AR 量測紀錄、Publish Listing、入庫 QR
 │  │  ├─ buyer.py             預訂、取貨時段、模擬付款、確認收貨
-│  │  ├─ staff.py             掃描 QR、入庫報到、品管、交付、現場現貨
-│  │  └─ admin.py             設定、類別、時段、儲位、使用者、統計、廣播
+│  │  ├─ staff.py             取貨 QR、品管、倉儲庫存、交付、現場現貨
+│  │  ├─ warehouse.py         入庫 QR 掃描報到、確認交付、閘門紀錄
+│  │  ├─ admin.py             設定、類別、時段、儲位、使用者、統計、廣播
+│  │  └─ reviewer.py          審核後台 API（只能審核、私訊、看紀錄）
 │  └─ services/
 │     ├─ reservations.py      預訂鎖定、取消、交付、確認收貨
 │     ├─ payments.py          模擬付款、模擬退款（非真實金流）
 │     ├─ qr.py                QR token 產生與一次性核銷
 │     ├─ mailer.py            SMTP 寄送驗證碼
-│     ├─ dropoffs.py          入庫預約共用規則（取消同步、時段是否已結束）
+│     ├─ review.py            送審、核准／拒絕／要求補件、審核紀錄、賣家↔審核員私訊
+│     ├─ checkin.py           入庫 QR 產生（只在核准後）、掃描報到驗證、確認交付、庫存紀錄
+│     ├─ gate.py              Gate Access Service（Mock Gate Demo；實體閘門介面）
+│     ├─ timeslots.py         時段是否已結束
 │     ├─ reminders.py         自動提醒（站內通知）
 │     ├─ ai_vision.py         商品辨識、外觀評級、照片品質（Demo / Claude）
 │     ├─ ai_copywriter.py     商品描述（Demo 範本 / Claude）
@@ -57,16 +63,21 @@ MIS/
 │     ├─ api.js               呼叫後端 API
 │     ├─ ui.js                共用元件（商品卡、標籤、倒數、對話框）
 │     ├─ ar.js                AR 測量（WebXR）
+│     ├─ scanner.js           相機掃描 QR（BarcodeDetector／本機 jsQR）
 │     ├─ camera.js            智慧相機：拍攝清單引導、快門／自動拍攝
 │     ├─ camera_quality.js    智慧相機即時畫質檢查（亮度、反光、清晰度、晃動；非 AI）
-│     └─ pages/               market, item, sell, seller, storage, buyer, reserve, pickup,
+│     └─ pages/               market, item, sell, seller, listing（審核狀態／入庫 QR）, review（審核後台）, checkin（倉庫報到機）,
+│                             buyer, reserve, pickup,
 │                             openday（活動頁）, donate（捐贈區）, transactions（交易紀錄）,
 │                             staff, admin, login, me, notifications, landing（首頁＝市集）
 ├─ tests/
 │  ├─ conftest.py             測試環境（暫存資料庫、示範帳號）
 │  ├─ test_flows.py           登入、權限、完整交易流程、併發預訂
 │  ├─ test_phase1.py          類別分區、尺寸篩選、舊資料庫升級
-│  ├─ test_phase2.py          重要日期、提醒、入庫名額、QR 入庫、品管、倉儲庫存
+│  ├─ test_phase2.py          重要日期、提醒、入庫與品管順序、倉儲庫存
+│  ├─ test_warehouse_checkin.py  上架必填、入庫 QR、閘門、重複報到、確認交付、同時操作、資料庫限制
+│  ├─ test_review.py          審核帳號登入與權限、送審／核准／拒絕／補件、私訊、同時核准、庫存狀態分離
+│  ├─ test_qa_regressions.py  QA 發現問題的回歸測試
 │  ├─ test_phase3.py          AI 辨識／評級、描述、建議價、AR 量測紀錄、AI 服務狀態
 │  ├─ test_camera_quality.py  智慧相機畫質檢查（以 quickjs 執行前端程式）
 │  └─ test_phase4.py          Open Day、取貨時段、QR 交付、捐贈、模擬付款、交易紀錄（完整流程）
@@ -74,7 +85,8 @@ MIS/
 ├─ data/                      本機資料庫與上傳照片（不進 git）
 ├─ requirements.txt           Python 套件
 ├─ Dockerfile、docker-compose.yml、.env.example
-└─ README.md、SMTP_SETUP.md、DEVELOPMENT_PLAN.md
+├─ qa/                       黑箱 API QA、瀏覽器 UI QA 腳本
+└─ README.md、SMTP_SETUP.md、DEVELOPMENT_PLAN.md、TEST_REPORT.md
 ```
 
 ## 2. 技術與套件
@@ -101,7 +113,7 @@ MIS/
 | 　寄出真實驗證信 | 🟢 | 本機搭配 Gmail SMTP 已實測收信成功；**雲端部署版寄不出去，原因尚未確認**（見第 7 節） |
 | F2 倒數、重要日期 | ✅ | 退宿、上架截止、開學入宿、Open Day 顯示在賣家、買家、「我的」頁頂端；Admin 設定時檢查日期順序 |
 | 　站內通知、Admin 廣播 | ✅ | |
-| 　自動提醒 | ✅ | 上架截止前（全體）、退宿前未預約入庫、入庫前一天、開學前確認預訂；每則只發一次，Admin 可關閉、調整天數、手動立即執行 |
+| 　自動提醒 | ✅ | 上架截止前（全體）、退宿前「已上架但尚未入庫」、開學前確認預訂；每則只發一次，Admin 可關閉、調整天數、手動立即執行 |
 | F3 刊登（出售／捐贈、照片、類別） | ✅ | 類別分「大型家電／生活用品」兩區 |
 | F3 AI 商品辨識（類別、名稱、品牌、型號、補拍建議） | 🟡 | **目前是 Demo**：只做照片品質檢查與依照片數量的補拍建議，畫面標示「Demo・非 AI 判讀」，不產生任何辨識結果。Claude 版本已完成並以模擬回應測試，**尚未設定 API 金鑰、從未實際連線** |
 | F5 AI 外觀評級（Like New / Good / Fair / Poor） | 🟡 | 同上，Demo 模式不產生評級。Claude 版本：Poor 會建議改為捐贈；套用時對應賣家自評星數，可修改 |
@@ -111,8 +123,11 @@ MIS/
 | F6 按鈕式問答 + 商品描述 | ✅ / 🟡 | 範本組合賣家提供的事實（含品牌型號），標示「Demo・範本組合（非 AI）」，可直接修改；修改後標示為手動撰寫。Claude 潤飾版本未串接 |
 | F6 建議售價 | ✅ | 規則估算（非 AI）：平台同類成交中位數（≥ 3 筆）或 Admin 參考價 × 外觀係數 × 使用年限係數，顯示計算步驟與 ±15% 範圍；沒有資料就不給數字 |
 | AI 服務狀態 | ✅ | Admin 總覽顯示各功能目前來源（Demo／Claude／規則／裝置）、是否有金鑰、最近一次真實 AI 結果；Claude 模式可「測試連線」（不計費） |
-| F7 入庫預約（名額上限、QR Code） | ✅ | 同時搶名額不會超額（SQLite、PostgreSQL 都測過）；已結束的時段不能預約；Admin 可新增、修改名額（不能低於已預約人數）。QR 含預約、商品、賣家編號與隨機 token，不含個資，編號被竄改會被拒絕 |
-| F8 入庫報到、品管、儲位、退件 | ✅ | 必須「掃描入庫 QR 報到 → 工作人員人工品管通過 → 分配儲位」才會變成 Available；退件必須填原因並通知賣家；同一儲位不會放兩件。相機掃描為 🟢（需實機） |
+| F7 送出審核 → 人工審核 → 入庫 QR Code | ✅ | 必填欄位齊全才能送審（Pending Review，不公開、不能預訂、沒有 QR）；**Reviewer 核准後**才變成 Listed（公開、可預訂），同時由後端產生綁定 Listing ID + Seller ID 的入庫 QR（只含隨機 token，不含個資），可下載／分享 |
+| 商品審核員（Reviewer）獨立帳號 | ✅ | 共用帳密由伺服器環境變數設定（只存 PBKDF2 雜湊）；HttpOnly Session Cookie；登入失敗鎖定；只能審核、私訊、看紀錄，不能買賣或改設定（前端路由與後端 API 都檢查） |
+| 審核後台（Overview／Pending／Approved／Rejected／Revision／Messages／History） | ✅ | 審核詳細頁顯示照片、所有欄位、AI 分析、賣家說明、歷次送審差異、歷史與私訊；Approve／Reject（必填原因）／Request Revision（必填說明）；防止重複審核 |
+| 賣家「My Review Status」與審核私訊 | ✅ | 各階段件數、拒絕原因、補件要求、修改後重新送審；每件商品一個賣家↔審核員對話，含時間與未讀數 |
+| F8 倉庫 QR 報到、閘門、確認交付、品管 | ✅ | 掃描驗證成功才開閘門並記錄；掃描只代表報到，工作人員確認放入儲位後才是 Stored，品管通過才是 Available；失敗、重複掃描一律拒絕且不改狀態；每次掃描都有紀錄。閘門為 **Mock Gate Demo**（未連接實體設備）；相機掃描為 🟢（需實機） |
 | 倉儲庫存管理 | ✅ | Staff「倉儲庫存」：在庫商品、儲位、入庫時間、預訂／取貨資訊，可移動儲位（已預訂的買家會收到通知） |
 | F9 買家 Dashboard | ✅ | 開學倒數、可預訂件數、預訂清單 |
 | F10 市集（搜尋、篩選、排序、規格比較） | ✅ | 類別、價格／免費、外觀、自訂長寬高、功能測試、供應狀態 |
@@ -133,7 +148,8 @@ MIS/
 |---|---|---|
 | F3/F5 | 實際連上 Claude 驗證辨識、評級、描述（程式已完成，需要 API 金鑰） | 3（待金鑰） |
 | 金流 | 真實金流（需合法金流商合約）；目前維持模擬 | 之後 |
-| 頁面 | 規格的「AR Measurement」「Storage Reservation」等已整合在刊登與賣家流程中，沒有獨立頁面，不影響功能 | — |
+| 頁面 | 規格的「AR Measurement」已整合在刊登流程中；「Storage Reservation」已由 QR 入庫報到取代 | — |
+| 閘門 | 實體閘門硬體串接（目前只有 Mock Gate Demo 與控制器介面） | 之後 |
 | 資料庫 | Row Level Security：不採用，理由見 5.4 | — |
 
 ## 5. 資料庫設計（PostgreSQL）
@@ -147,10 +163,17 @@ MIS/
 | Users | `users`、`email_codes`、`auth_tokens` |
 | Products | `items`、`item_photos`、`categories`、`ai_analyses` |
 | Orders | `reservations` |
-| Notifications | `notifications`、`reminder_logs`（自動提醒發送紀錄，防止重複） |
+| Notifications | `notifications`、`reminder_logs`（自動提醒發送紀錄，防止重複）、`reviewer_notifications`（給審核員） |
+| Reviewer 認證 | 帳密不入資料庫（環境變數，只存雜湊）；`reviewer_sessions`（只存 Session token 雜湊）、`reviewer_login_attempts`（登入失敗鎖定） |
+| Product_Reviews | `product_reviews`（每次送審一筆，含送審當下的資料快照與審核結果） |
+| Review_History | `review_history` |
+| Review_Conversations / Review_Messages | `review_conversations`（每件商品一個）、`review_messages` |
 | Important_Dates | `system_settings`（`move_out_date`、`semester_start_date`、`listing_deadline`） |
-| Storage_Appointments | `dropoff_slots`、`dropoff_appointments` |
-| Warehouse_Inventory | `storage_slots` + `items.storage_slot_id`、`items.stored_at` |
+| QR_Codes / Checkin_Tokens | `checkin_tokens`（入庫 QR）、`qr_tokens`（取貨 QR） |
+| Warehouse_Checkin_Records | `warehouse_checkin_records` |
+| Gate_Access_Logs | `gate_access_logs` |
+| Warehouse_Inventory | `warehouse_inventory` + `storage_slots`（`items.storage_slot_id` 為目前儲位） |
+| （已停用） | `dropoff_slots`、`dropoff_appointments`：舊的預約入庫流程，保留歷史資料，程式不再讀寫 |
 | Quality_Inspections | `inspections` |
 | Pickup_Records | `reservations.handed_over_at / handed_over_by`、`qr_tokens.used_at / used_by` |
 | Open_Day_Events | `openday_slots` + `system_settings`（`open_day_name`、`open_day_location`） |
@@ -164,10 +187,13 @@ MIS/
 - 每筆品管記錄經手的工作人員：`inspections.staff_id → users.id`
 - 一件商品可有多筆歷史預訂，但**同時只能有一筆有效預訂**（部分唯一索引 `uq_reservation_item_open`）
 - 一筆預訂對應一位買家、一件商品、一個取貨時段：`reservations.buyer_id / item_id / pickup_slot_id`
-- 一筆入庫預約對應一位賣家、一件商品、一個時段：`dropoff_appointments.seller_id / item_id / slot_id`
+- 入庫 QR 綁定商品與賣家：`checkin_tokens.item_id / seller_id`；每件商品同時只有一張有效 QR（`uq_checkin_token_item_active`）
+- 報到紀錄：`warehouse_checkin_records.token_id`（UNIQUE，一張 QR 只能報到一次）、`item_id`、`seller_id`、`storage_slot_id`；同一商品同時只有一筆待確認（`uq_checkin_record_item_arrived`）
+- 庫存紀錄：`warehouse_inventory.item_id / seller_id / checkin_record_id / storage_slot_id`；同一商品、同一儲位同時只有一筆 in_stock
+- 閘門紀錄：`gate_access_logs.token_id / item_id / seller_id / checkin_record_id`（失敗的掃描可能沒有對應資料）；CHECK 保證只有 granted 才能 opened
 - 商品通過品管才會分配儲位：`items.storage_slot_id → storage_slots.id`；一個儲位同時只放一件在庫商品（`uq_item_slot_in_use`）
 - 一筆出售預訂最多一筆**有效**模擬付款（部分唯一索引 `uq_payment_reservation_paid`），取消後可保留已退款紀錄：`mock_payments.reservation_id → reservations.id`、`mock_payments.payer_id → users.id`
-- QR 憑證以 `purpose`（dropoff / pickup）+ `ref_id` 指向入庫預約或預訂
+- 取貨 QR 憑證：`qr_tokens.purpose = 'pickup'` + `ref_id` 指向預訂（`dropoff` 為舊資料）
 - 自動提醒紀錄：`reminder_logs.user_id → users.id`（NULL = 全體廣播）；`(kind, ref_key)` 唯一，同一則提醒只發一次
 
 ### 5.3 防止重複預訂、超額、重複核銷
@@ -178,7 +204,8 @@ MIS/
 4. QR 核銷：`UPDATE qr_tokens SET status='used' WHERE id=? AND status='active'`；QR 上的編號必須與資料庫紀錄一致；交付時鎖定訂單列，並確認商品仍是 reserved、出售商品已付款（模擬）
 8. 模擬付款：部分唯一索引 `uq_payment_reservation_paid`，同一筆訂單同時送出多次付款只會成功一次
 5. 儲位：品管與移動儲位時鎖定儲位列，並有部分唯一索引 `uq_item_slot_in_use`
-6. 狀態同步：賣家撤回、取消，或 Admin 取消商品時，未報到的入庫預約一併取消、QR 作廢、名額與預計儲位釋出
+6. 狀態同步：賣家撤回、取消，或 Admin 取消商品時，入庫 QR 一併作廢；商品離開倉庫（售出、品管未通過、取消）時庫存紀錄標記 released、儲位釋出
+9. 入庫報到：先鎖商品列、再鎖 QR 列（PostgreSQL `FOR NO KEY UPDATE`），條件式 `UPDATE checkin_tokens SET status='used' WHERE id=? AND status='active'`，再加上 `token_id` UNIQUE；驗證失敗整個交易回滾，另以新交易寫入失敗紀錄
 7. CHECK 限制：狀態值、價格 ≥ 0、捐贈品價格必須為 0、尺寸 > 0、容量 > 0
 
 ### 5.4 Row Level Security
@@ -200,7 +227,7 @@ RLS 是給「瀏覽器直接連資料庫」的架構用的（例如 Supabase 前
 | `sort` | INTEGER | ✔ |  | `0` |
 | `active` | BOOLEAN | ✔ |  | `true` |
 
-#### `dropoff_slots`
+#### `dropoff_slots`（已停用，保留歷史資料）
 
 | 欄位 | 型態 | 必填 | 鍵 | 預設 |
 |---|---|---|---|---|
@@ -297,9 +324,9 @@ RLS 是給「瀏覽器直接連資料庫」的架構用的（例如 Supabase 前
 |---|---|---|---|---|
 | `id` | SERIAL | ✔ | PK |  |
 | `seller_id` | INTEGER | ✔ | FK → `users.id` INDEX |  |
-| `title` | VARCHAR(100) | ✔ |  | `''` |
-| `brand` | VARCHAR(60) | ✔ |  | `''` |
-| `model_number` | VARCHAR(60) | ✔ |  | `''` |
+| `title` | VARCHAR(100) | ✔ |  | `` |
+| `brand` | VARCHAR(60) | ✔ |  | `` |
+| `model_number` | VARCHAR(60) | ✔ |  | `` |
 | `category_id` | INTEGER |  | FK → `categories.id` |  |
 | `listing_type` | VARCHAR(10) | ✔ |  | `sell` |
 | `price` | INTEGER | ✔ |  | `0` |
@@ -313,8 +340,8 @@ RLS 是給「瀏覽器直接連資料庫」的架構用的（例如 Supabase 前
 | `has_manual` | BOOLEAN |  |  |  |
 | `accessories` | VARCHAR(10) |  |  |  |
 | `function_status` | VARCHAR(20) |  |  |  |
-| `defects_note` | TEXT | ✔ |  | `''` |
-| `description` | TEXT | ✔ |  | `''` |
+| `defects_note` | TEXT | ✔ |  | `` |
+| `description` | TEXT | ✔ |  | `` |
 | `description_source` | VARCHAR(30) |  |  |  |
 | `description_confirmed` | BOOLEAN | ✔ |  | `false` |
 | `grade` | VARCHAR(2) |  |  |  |
@@ -322,15 +349,16 @@ RLS 是給「瀏覽器直接連資料庫」的架構用的（例如 Supabase 前
 | `storage_slot_id` | INTEGER |  | FK → `storage_slots.id` |  |
 | `planned_slot_id` | INTEGER |  | FK → `storage_slots.id` |  |
 | `stored_at` | TIMESTAMP WITHOUT TIME ZONE |  |  |  |
+| `listed_at` | TIMESTAMP WITHOUT TIME ZONE |  |  |  |
 | `created_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
 | `updated_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
 
 - 部分唯一索引 `uq_item_slot_in_use`（storage_slot_id）WHERE `storage_slot_id IS NOT NULL AND status IN ('stored','available','reserved')`
-- CHECK `ck_item_seller_condition`：`seller_condition IS NULL OR seller_condition BETWEEN 1 AND 5`
-- CHECK `ck_item_price`：`price >= 0 AND (listing_type = 'sell' OR price = 0)`
-- CHECK `ck_item_status`：`status IN ('draft','pending_inspection','stored','available','reserved','sold','picked_up','rejected','donation','cancelled')`
-- CHECK `ck_item_dims_positive`：`(length_cm IS NULL OR length_cm > 0) AND (width_cm IS NULL OR width_cm > 0) AND (height_cm IS NULL OR height_cm > 0)`
 - CHECK `ck_item_listing_type`：`listing_type IN ('sell','donate')`
+- CHECK `ck_item_dims_positive`：`(length_cm IS NULL OR length_cm > 0) AND (width_cm IS NULL OR width_cm > 0) AND (height_cm IS NULL OR height_cm > 0)`
+- CHECK `ck_item_price`：`price >= 0 AND (listing_type = 'sell' OR price = 0)`
+- CHECK `ck_item_status`：`status IN ('draft','listed','stored','available','reserved','sold','picked_up','rejected','donation','cancelled')`
+- CHECK `ck_item_seller_condition`：`seller_condition IS NULL OR seller_condition BETWEEN 1 AND 5`
 
 #### `notifications`
 
@@ -382,7 +410,7 @@ RLS 是給「瀏覽器直接連資料庫」的架構用的（例如 Supabase 前
 | `result_json` | TEXT | ✔ |  |  |
 | `created_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
 
-#### `dropoff_appointments`
+#### `dropoff_appointments`（已停用，保留歷史資料）
 
 | 欄位 | 型態 | 必填 | 鍵 | 預設 |
 |---|---|---|---|---|
@@ -465,6 +493,96 @@ RLS 是給「瀏覽器直接連資料庫」的架構用的（例如 Supabase 前
 
 - CHECK `ck_payment_amount`：`amount >= 0`
 - 部分唯一索引 `uq_payment_reservation_paid`：`reservation_id`，條件 `status IN ('mock_paid','mock_recorded')`
+
+#### `checkin_tokens`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `token` | VARCHAR(64) | ✔ | UNIQUE INDEX |  |
+| `item_id` | INTEGER | ✔ | FK → `items.id` INDEX |  |
+| `seller_id` | INTEGER | ✔ | FK → `users.id` |  |
+| `status` | VARCHAR(10) | ✔ |  | `active` |
+| `created_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
+| `used_at` | TIMESTAMP WITHOUT TIME ZONE |  |  |  |
+| `revoked_at` | TIMESTAMP WITHOUT TIME ZONE |  |  |  |
+
+- 部分唯一索引 `uq_checkin_token_item_active`（item_id）WHERE `status = 'active'`
+- CHECK `ck_checkin_token_status`：`status IN ('active','used','revoked')`
+
+#### `warehouse_checkin_records`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `item_id` | INTEGER | ✔ | FK → `items.id` INDEX |  |
+| `seller_id` | INTEGER | ✔ | FK → `users.id` |  |
+| `token_id` | INTEGER | ✔ | FK → `checkin_tokens.id` UNIQUE |  |
+| `gate_id` | VARCHAR(30) | ✔ |  | `` |
+| `status` | VARCHAR(10) | ✔ |  | `arrived` |
+| `scanned_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
+| `scanned_by` | INTEGER |  | FK → `users.id` |  |
+| `confirmed_at` | TIMESTAMP WITHOUT TIME ZONE |  |  |  |
+| `confirmed_by` | INTEGER |  | FK → `users.id` |  |
+| `storage_slot_id` | INTEGER |  | FK → `storage_slots.id` |  |
+| `note` | VARCHAR(200) | ✔ |  | `` |
+
+- 部分唯一索引 `uq_checkin_record_item_arrived`（item_id）WHERE `status = 'arrived'`
+- CHECK `ck_checkin_record_status`：`status IN ('arrived','confirmed','cancelled')`
+
+#### `warehouse_inventory`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `item_id` | INTEGER | ✔ | FK → `items.id` INDEX |  |
+| `seller_id` | INTEGER | ✔ | FK → `users.id` |  |
+| `checkin_record_id` | INTEGER |  | FK → `warehouse_checkin_records.id` UNIQUE |  |
+| `storage_slot_id` | INTEGER | ✔ | FK → `storage_slots.id` |  |
+| `status` | VARCHAR(10) | ✔ |  | `in_stock` |
+| `stored_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ |  | （建立時間） |
+| `stored_by` | INTEGER |  | FK → `users.id` |  |
+| `released_at` | TIMESTAMP WITHOUT TIME ZONE |  |  |  |
+| `release_reason` | VARCHAR(50) | ✔ |  | `` |
+
+- 部分唯一索引 `uq_inventory_item_in_stock`（item_id）WHERE `status = 'in_stock'`
+- 部分唯一索引 `uq_inventory_slot_in_stock`（storage_slot_id）WHERE `status = 'in_stock'`
+- CHECK `ck_inventory_status`：`status IN ('in_stock','released')`
+
+#### `gate_access_logs`
+
+| 欄位 | 型態 | 必填 | 鍵 | 預設 |
+|---|---|---|---|---|
+| `id` | SERIAL | ✔ | PK |  |
+| `gate_id` | VARCHAR(30) | ✔ |  | `` |
+| `result` | VARCHAR(10) | ✔ |  |  |
+| `reason` | VARCHAR(200) | ✔ |  | `` |
+| `token_id` | INTEGER |  | FK → `checkin_tokens.id` |  |
+| `item_id` | INTEGER |  | FK → `items.id` INDEX |  |
+| `seller_id` | INTEGER |  | FK → `users.id` |  |
+| `checkin_record_id` | INTEGER |  | FK → `warehouse_checkin_records.id` |  |
+| `controller` | VARCHAR(20) | ✔ |  | `mock` |
+| `opened` | BOOLEAN | ✔ |  | `false` |
+| `scanned_by` | INTEGER |  | FK → `users.id` |  |
+| `created_at` | TIMESTAMP WITHOUT TIME ZONE | ✔ | INDEX | （建立時間） |
+
+- CHECK `ck_gate_open_only_granted`：`opened = false OR result = 'granted'`
+- CHECK `ck_gate_result`：`result IN ('granted','denied')`
+
+#### 審核相關資料表（2026-12-05 新增）
+
+| 資料表 | 主要欄位 | 限制 |
+|---|---|---|
+| `product_reviews` | `item_id`、`seller_id`、`round`（第幾次送審）、`status`（pending / approved / rejected / revision_requested / withdrawn）、`seller_note`、`snapshot_json`（送審當下的商品資料）、`reviewer_account`、`comment`、`created_at`、`reviewed_at` | 同一商品只能有一筆 pending（部分唯一索引 `uq_review_item_pending`）；已審核必須有帳號與時間；拒絕與補件必須有原因（CHECK） |
+| `review_history` | `item_id`、`review_id`、`action`、`actor_role`（seller / reviewer / admin / system）、`actor_user_id` 或 `actor_account`、`from_status`、`to_status`、`comment`、`created_at` | 只新增、不修改 |
+| `review_conversations` | `item_id`（UNIQUE）、`seller_id`、`last_message_at` | 每件商品一個對話 |
+| `review_messages` | `conversation_id`、`item_id`、`sender_role`、`sender_user_id` 或 `sender_account`、`body`、`created_at`、`read_at` | 寄件者必須與角色相符；內容不能空白 |
+| `reviewer_notifications` | `item_id`、`kind`（new_submission / resubmission / message）、`title`、`body`、`read_at` | |
+| `reviewer_sessions` | `token_hash`（UNIQUE）、`account`、`credential_fp`、`ip`、`expires_at` | 不存明文 token；帳密更換後 `credential_fp` 不符即失效 |
+| `reviewer_login_attempts` | `ip`、`account`、`success`、`created_at` | 同 IP 15 分鐘內失敗 5 次即鎖定 |
+| 既有表新增欄位 | `items.status` 新增 `pending_review`、`revision_requested`、`review_rejected`；`checkin_tokens.review_id`；`audit_logs.actor_label`（例如 `reviewer:reviewer`） | 舊資料庫自動升級 |
+
+共用審核帳號不代表個別人員，因此紀錄只寫帳號名稱，不建立假的個人身分。
 
 ## 6. 開發順序
 
@@ -575,10 +693,94 @@ RLS 是給「瀏覽器直接連資料庫」的架構用的（例如 Supabase 前
 5. 買家「確認收貨」→「我的」→「交易紀錄」；賣家的交易紀錄；Admin「模擬交易紀錄」
 6. 手機實機：相機掃描取貨 QR Code
 
+### 流程變更：Seller 上架與 QR Code 倉庫報到　✅ 程式完成（2026-12-04），待確認
+
+以新規格取代原本的「預約入庫時段（Storage Reservation）→ 工作人員報到」流程。Marketplace、線上預訂、Open Day 取貨、人工品管、倉儲庫存都保留，沒有重寫。
+
+**新流程**：填寫商品資料 → Publish Listing（Listed，自動產生入庫 QR）→ 賣家自行帶商品到倉庫 → 報到機掃描 QR → 後端驗證成功、寫入報到紀錄、閘門開啟（Mock）→ 工作人員確認商品已放入儲位（Stored，建立庫存紀錄）→ 人工品管通過（Available，才能線上預訂）／未通過（Rejected，儲位釋出）
+
+**設計決定**
+- 掃描 QR 只代表「已到場報到」（arrived），**不會**直接標記已入庫：必須由工作人員在「入庫確認」選擇儲位、確認已放入，商品才變成 Stored。賣家沒有實際交付時，工作人員可「取消報到」：商品維持 Listed，系統發新的 QR（舊的已使用）。之後若有儲位感應設備，可改由設備呼叫同一個確認 API。
+- 狀態值 `pending_inspection` 改為 `listed`；`stored` 改為代表「已放入儲位、等待品管」。Listed 與 Stored 都不在 Marketplace 顯示、不能預訂。
+- 報到機（`#/checkin`）與 Staff 掃描器都需以工作人員帳號登入；賣家、買家呼叫掃描 API 會被拒（403）。
+- 閘門：`backend/services/gate.py` 定義控制器介面，目前只有 Mock Gate Demo；設定未實作的控制器（`DX_GATE_CONTROLLER`）時一律回報「閘門未開啟」，不會假裝已開門。先寫入報到紀錄，再要求閘門開啟。
+- 上架必填：名稱、分類、照片、已確認的描述、出售／捐贈、售價（出售）、長寬高、外觀狀況、功能測試狀態（非電器可選「不適用」）。
+
+| 順序 | 工作 | 狀態 |
+|---|---|---|
+| W-1 | 資料表：`checkin_tokens`、`warehouse_checkin_records`、`warehouse_inventory`、`gate_access_logs`；`items.listed_at`；FK、UNIQUE、部分唯一索引、CHECK | ✅ |
+| W-2 | 既有資料庫自動升級：SQLite 依官方步驟重建 `items`（CHECK 限制）、PostgreSQL 替換 CHECK；`pending_inspection` → `listed`；補發 QR、舊版已報到者轉為待確認、在庫商品補庫存紀錄（可重複執行） | ✅ |
+| W-3 | Publish Listing API、上架成功頁（`#/listing/:id`，QR 下載／分享）、賣家中心（照片、名稱、售價、刊登日期、狀態、入庫 QR、入庫紀錄；點選商品顯示 QR） | ✅ |
+| W-4 | 移除預約入庫時段：賣家預約 API／頁面、Admin 入庫時段、Staff 入庫預約清單、相關提醒 | ✅ |
+| W-5 | 倉庫報到機頁（`#/checkin`）、Staff 掃描入庫 QR、驗證（token、商品存在、屬於該賣家、尚未入庫）、Gate Access Service、掃描紀錄 | ✅（閘門為 Mock） |
+| W-6 | 工作人員確認交付／取消報到、品管分頁（只品管已入庫商品）、閘門紀錄分頁；Admin「入庫報到・閘門」分頁 | ✅ |
+| W-7 | 狀態機：Listed → Stored 需要待確認報到與儲位；Stored → Available 需要品管通過；離開倉庫時釋出庫存紀錄 | ✅ |
+| W-8b | 修正：早期建立、沒有 CHECK 限制的 SQLite 資料庫（例如本機 `data/dorm_exchange.db`）升級時狀態沒有轉換；改為一律轉換。本機資料庫已升級：3 件舊「待入庫」商品變成 Listed 並補發 QR，7 件在庫商品補上庫存紀錄 | ✅ |
+| W-8 | 修正：PostgreSQL 同時掃描同一張 QR 時，寫入失敗紀錄與鎖定商品列互相死結（改用 `FOR NO KEY UPDATE`） | ✅ |
+| W-9 | 實體閘門硬體串接 | ⬜ 不在本階段 |
+
+**測試**（全部實際執行）
+- 自動測試：SQLite 73 項全部通過；PostgreSQL 67 項通過、1 項略過（畫質檢查不使用資料庫），連續兩次。新增 `tests/test_warehouse_checkin.py` 18 項：必填欄位、QR 不含個資、Listed 不能預訂、成功掃描只報到不入庫、各種失敗掃描不開閘門且不改狀態、重複報到、撤回後舊 QR 失效、賣家不符、確認交付建立庫存紀錄、取消報到重發 QR、出庫釋放庫存、5 個掃描器同時掃同一張 QR 只成功 1 次、兩位工作人員同時放入同一儲位、撤回與報到同時發生、資料庫層級限制、未設定的閘門控制器不會回報開門。
+- 黑箱 API QA（`qa/api_qa.py`，真實 HTTP）：SQLite 226/226、PostgreSQL 226/226（連續兩次），伺服器紀錄沒有任何 HTTP 500。
+- 瀏覽器 UI QA（`qa/ui_qa.py`，Edge，電腦版與手機版）：202/202，包含介面上架 → 成功頁 QR → 報到機手動輸入（無效 QR、成功、重複）→ 入庫確認 → 品管，以及用模擬相機畫面實際解碼入庫 QR、相機持續對著同一張 QR 只報到一次。
+- 資料庫升級：以上一版程式（acd2526）建立的 SQLite 與 PostgreSQL 資料庫，各放入未預約、已預約、已報到三種舊狀態商品，升級兩次後檢查：資料列沒有遺失、狀態正確轉換、新 CHECK 生效、外鍵與完整性檢查通過、不重複產生資料。
+
+**請人工確認**（在 http://localhost:8001）：
+1. 賣家「我要上架」：尺寸、功能測試狀態必填；最後按 Publish Listing → 成功頁顯示 QR，可下載
+2. 「我的上架」：點商品顯示 QR 與入庫紀錄
+3. Staff →「開啟入庫報到機畫面」：輸入或掃描 QR → 模擬閘門開啟；同一張再掃一次被拒
+4. Staff →「入庫確認」選儲位確認 →「品管」通過 → Marketplace 出現該商品
+5. Staff／Admin「閘門紀錄」：成功與失敗的掃描都有紀錄
+6. 手機實機：相機掃描入庫 QR
+
+### 新功能：獨立審核帳號與人工商品審核　✅ 程式完成（2026-12-05），待確認
+
+在「上架 → 入庫 QR」流程中間加入人工審核。Marketplace、線上預訂、Open Day、倉庫報到、品管都保留，沒有重寫。
+
+**新流程**：Draft → 送出審核（Pending Review：建立 Listing ID、通知審核員；不公開、不能預訂、沒有 QR）→ Reviewer
+- **Approve**：Listed（＝Approved / Awaiting Check-in）：公開、可預訂，後端同時產生入庫 QR，通知賣家
+- **Reject**（必填原因）：Review Rejected：不公開、沒有 QR
+- **Request Revision**（必填說明）：Revision Requested：賣家修改後重新送審，回到 Pending Review
+
+之後照原流程：倉庫掃描報到 → 入庫確認（Stored）→ 品管通過（Available）。
+
+**設計決定**
+- **審核通過＝公開可預訂，但不等於已入庫**：Listed、Stored、Available 都可預訂。「是否已入庫、是否通過品管」由 `warehouse_inventory` 與品管紀錄判斷，API 另外回傳 `stock_state`，畫面同時顯示商品狀態與庫存狀態，不互相推斷。
+- 尚未入庫就被預訂的商品，仍可報到、入庫、品管，過程中維持 Reserved。交付前後端檢查「已入庫且品管通過」。品管未通過時自動取消預訂並模擬退款、通知買家。
+- 買家取消或未取貨時，商品依實際庫存回到 Listed、Stored 或 Available。現場登記（Staff 代登記）只限 Available。
+- **Review Rejected 是最終結果**：賣家只能移除（取消），不能修改後重送。需要修改的情況請審核員用 Request Revision。
+- 狀態轉換的角色限制寫在狀態機：只有 `reviewer` 角色能讓商品離開 Pending Review；賣家 API 沒有任何可以寫入 Approved 的路徑。核准用條件式 UPDATE（`status='pending'`）加商品列鎖，同時核准兩次只有一次成功，QR 不重複產生。
+- 審核員憑證：`DX_REVIEWER_USERNAME`、`DX_REVIEWER_PASSWORD_HASH`（PBKDF2-SHA256，用 `python -m backend.reviewer_auth` 產生），只在伺服器端，程式碼與前端都沒有密碼。Session 為 HttpOnly、SameSite=Strict、Path=/api/reviewer 的 Cookie。資料庫只存 token 雜湊，帳密更換後舊 Session 立即失效。修改資料的請求需要 `X-Requested-With`（防 CSRF）。登入失敗鎖定，帳號不存在時比對時間一致。
+- 審核員與一般使用者是兩套驗證：一般使用者（含 Admin）的 token 不能呼叫審核 API（401），審核 Cookie 也不能用在買賣 API。
+- **行為改變**：以前 Admin 把商品從 Available 改回 Stored 可以「下架」。現在 Stored 依規格是公開可預訂的，所以這個操作不再隱藏商品；要隱藏請用「取消」。若需要獨立的下架開關，可以另外加。
+
+| 順序 | 工作 | 狀態 |
+|---|---|---|
+| R-1 | 資料表：`product_reviews`、`review_history`、`review_conversations`、`review_messages`、`reviewer_notifications`、`reviewer_sessions`、`reviewer_login_attempts`；`items` 新狀態與 CHECK；舊資料庫自動升級 | ✅ |
+| R-2 | 審核員登入、Session、登出、鎖定、密碼雜湊工具（`backend/reviewer_auth.py`） | ✅ |
+| R-3 | 狀態機與庫存狀態分離（`stock_state`）；預訂、取消、交付、品管、報到配合新規則 | ✅ |
+| R-4 | 賣家：送出審核／重新送審 API、My Review Status、審核狀態頁（`#/listing/:id`）、私訊 | ✅ |
+| R-5 | 審核後台（`#/review/...`）：Overview、Pending、Approved、Rejected、Revision、Messages、History、詳細頁與三種決定 | ✅ |
+| R-6 | Marketplace、商品頁、預訂頁顯示「審核通過・尚未入庫」 | ✅ |
+| R-7 | 測試與 QA 腳本更新（`tests/test_review.py` 17 項） | ✅ |
+
+**測試**（全部實際執行，詳見 TEST_REPORT.md 第 8 節）
+- 自動測試（SQLite）：90 項全部通過。**PostgreSQL 本次沒有執行**。
+- 黑箱 API QA：237/237；瀏覽器 UI QA（Edge，電腦版與手機版）：250/250。
+- 資料庫升級：用本機資料庫的複本，以及有舊版 CHECK 限制的模擬資料庫，升級後資料列沒有遺失，外鍵檢查通過。
+
+**請人工確認**（需先設定審核帳號，見 README「商品審核員」）：
+1. 賣家上架 → 最後一步「Submit for Review 送出審核」→ 成功頁沒有 QR、Marketplace 看不到
+2. `#/review/login` 登入 → Pending Reviews → 審核詳細頁：照片、欄位、AI 分析、私訊
+3. 分別試 Reject（不填原因會被擋）、Request Revision（賣家修改後重送）、Approve（賣家看到 QR、Marketplace 出現、可預訂）
+4. 一般帳號開 `#/review/pending` 會被導向審核登入頁
+5. 預訂一件尚未入庫的商品 → 報到 → 入庫確認 → 品管 → 交付
+
 ## 7. 需要外部服務、環境變數或特殊裝置的功能
 
 | 功能 | 需要什麼 | 目前狀態 |
 |---|---|---|
+| 倉庫閘門 | 實體閘門或門禁控制器，並在 `backend/services/gate.py` 實作對應的 Gate Controller；`DX_GATE_CONTROLLER`（預設 `mock`）、`DX_GATE_ID`（預設 `WH-MAIN`） | 只有 Mock Gate Demo，未連接、也未測試任何實體設備 |
 | 驗證信 | SMTP 帳號：`SMTP_HOST`、`SMTP_PORT`、`SMTP_SECURITY`、`SMTP_USER`、`SMTP_PASSWORD`、`SMTP_FROM`；正式環境 `DX_DEV_MODE=0` | 本機已實測可寄出。雲端版寄不出去，可能是平台擋 SMTP port（Render 免費方案、Railway Free/Hobby 會擋），或平台上沒設定這些變數，待確認 |
 | AI 商品辨識、外觀評級、描述潤飾 | `DX_AI_PROVIDER=claude`、`ANTHROPIC_API_KEY`（依用量計費） | 程式完成、模擬測試通過；**未設定金鑰、未實際連線**，目前使用 Demo。Admin 總覽可查狀態與測試連線 |
 | 市場行情 | 可靠的價格資料來源 | 沒有，因此只用平台內資料與 Admin 參考價 |
@@ -588,4 +790,5 @@ RLS 是給「瀏覽器直接連資料庫」的架構用的（例如 Supabase 前
 | 真實金流 | 合法金流商（綠界、藍新、LINE Pay 等）商店帳號 | 未串接。目前為模擬付款與模擬退款紀錄，所有畫面標示「模擬交易」 |
 | 正式資料庫 | `DX_DATABASE_URL` 或 `DATABASE_URL`（PostgreSQL） | 程式已支援並通過測試；雲端免費方案的硬碟常在重新部署時清空，正式上線建議使用 |
 | 自動提醒排程 | `DX_REMINDER_INTERVAL_MIN`（預設 60 分鐘；0 = 只能由 Admin 手動執行） | 不需外部服務。多台伺服器同時執行也不會重複發送 |
+| 商品審核員帳號 | `DX_REVIEWER_USERNAME`、`DX_REVIEWER_PASSWORD_HASH`（`python -m backend.reviewer_auth` 產生）；HTTPS 環境設 `DX_COOKIE_SECURE=1` | 不需外部服務。未設定雜湊時審核登入停用（503），送審的商品無法被核准 |
 | 其他設定 | `DX_EMAIL_DOMAIN`、`DX_ADMIN_EMAILS`、`DX_SEED_DEMO`、`DX_DATA_DIR` | 見 README |
