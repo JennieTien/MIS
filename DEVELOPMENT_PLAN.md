@@ -70,8 +70,8 @@ MIS/
 │     ├─ photo_editor.js      照片上拖曳四角與點選兩端（含放大鏡）
 │     ├─ vendor/opencv.js     OpenCV.js 4.10.0（本機提供，不需網路）
 │     ├─ scanner.js           相機掃描 QR（BarcodeDetector／本機 jsQR）
-│     ├─ camera.js            智慧相機：拍攝清單引導、快門／自動拍攝
-│     ├─ camera_quality.js    智慧相機即時畫質檢查（亮度、反光、清晰度、晃動；非 AI）
+│     ├─ camera.js            相機可用性檢查（測量頁使用）
+│     ├─ camera_quality.js    測量頁即時畫質檢查（亮度、反光、清晰度、晃動；非 AI）
 │     └─ pages/               market, item, sell, seller, listing（審核狀態／入庫 QR）, review（審核後台）, checkin（倉庫報到機）,
 │                             buyer, reserve, pickup,
 │                             openday（活動頁）, donate（捐贈區）, transactions（交易紀錄）,
@@ -90,7 +90,7 @@ MIS/
 │  ├─ test_review.py          審核帳號登入與權限、送審／核准／拒絕／補件、私訊、同時核准、庫存狀態分離
 │  ├─ test_qa_regressions.py  QA 發現問題的回歸測試
 │  ├─ test_phase3.py          AI 辨識／評級、描述、建議價、AR 量測紀錄、AI 服務狀態
-│  ├─ test_camera_quality.py  智慧相機畫質檢查（以 quickjs 執行前端程式）
+│  ├─ test_camera_quality.py  相機畫質檢查（以 quickjs 執行前端程式）
 │  └─ test_phase4.py          Open Day、取貨時段、QR 交付、捐贈、模擬付款、交易紀錄（完整流程）
 ├─ docs/schema_postgres.sql   PostgreSQL DDL（自動產生）
 ├─ data/                      本機資料庫與上傳照片（不進 git）
@@ -126,9 +126,9 @@ MIS/
 | 　站內通知、Admin 廣播 | ✅ | |
 | 　自動提醒 | ✅ | 上架截止前（全體）、退宿前「已上架但尚未入庫」、開學前確認預訂；每則只發一次，Admin 可關閉、調整天數、手動立即執行 |
 | F3 刊登（出售／捐贈、照片、類別） | ✅ | 類別分「大型家電／生活用品」兩區 |
-| F3 AI 商品辨識（類別、名稱、品牌、型號、補拍建議） | 🟡 | **目前是 Demo**：只做照片品質檢查與依照片數量的補拍建議，畫面標示「Demo・非 AI 判讀」，不產生任何辨識結果。Claude 版本已完成並以模擬回應測試，**尚未設定 API 金鑰、從未實際連線** |
-| F5 AI 外觀評級（Like New / Good / Fair / Poor） | 🟡 | 同上，Demo 模式不產生評級。Claude 版本：Poor 會建議改為捐贈；套用時對應賣家自評星數，可修改 |
-| 智慧相機（拍攝引導＋即時畫質檢查） | 🟢 | 依清單引導拍正面、側面、銘牌／背面、瑕疵處；即時檢查光線、反光、清晰度、晃動，合格時框線變綠，可自動拍攝；拍完自動上傳並執行照片分析。**不判斷新舊**。計算已用合成影像測試，**尚未在手機實測** |
+| F3 AI 商品辨識（類別、名稱、品牌、型號、補拍建議） | ⛔ 已從上架頁移除 | 2026-12-05 依需求移除上架第 1 步的「AI 智慧品管」。後端 API（`POST /api/seller/items/{id}/ai/analyze`）與 Demo／Claude 程式保留，目前沒有畫面使用
+| F5 AI 外觀評級（Like New / Good / Fair / Poor） | ⛔ 已從上架頁移除 | 同上；外觀改由賣家自評星數，品管時由工作人員判定
+| 智慧相機（拍攝引導＋即時畫質檢查） | ⛔ 已移除 | 2026-12-05 依需求移除。上架照片改為「從相簿或檔案選擇」與「直接拍照」（系統相機）。即時畫質檢查（`camera_quality.js`）仍用於測量頁
 | F4 商品尺寸：手動輸入／手機 AR 測量（二選一） | ✅ / 🟢 | 手動輸入有逐欄錯誤提示；手機測量用 WebXR（hit-test 量長寬、垂直射線量高），使用者確認後才儲存；切換方式會清除舊數值；記錄測量方式、狀態與時間。流程已用模擬 WebXR 裝置測試，**尚未在真實手機上驗證** |
 | F5 人工品管（最終決定由工作人員） | ✅ | AI 永遠不會判定電器功能；未測試標示 Not Tested |
 | F6 按鈕式問答 + 商品描述 | ✅ / 🟡 | 範本組合賣家提供的事實（含品牌型號），標示「Demo・範本組合（非 AI）」，可直接修改；修改後標示為手動撰寫。Claude 潤飾版本未串接 |
@@ -901,7 +901,7 @@ RLS 是給「瀏覽器直接連資料庫」的架構用的（例如 Supabase 前
 | 驗證信 | SMTP 帳號：`SMTP_HOST`、`SMTP_PORT`、`SMTP_SECURITY`、`SMTP_USER`、`SMTP_PASSWORD`、`SMTP_FROM`；正式環境 `DX_DEV_MODE=0` | 本機已實測可寄出。雲端版寄不出去，可能是平台擋 SMTP port（Render 免費方案、Railway Free/Hobby 會擋），或平台上沒設定這些變數，待確認 |
 | AI 商品辨識、外觀評級、描述潤飾 | `DX_AI_PROVIDER=claude`、`ANTHROPIC_API_KEY`（依用量計費） | 程式完成、模擬測試通過；**未設定金鑰、未實際連線**，目前使用 Demo。Admin 總覽可查狀態與測試連線 |
 | 市場行情 | 可靠的價格資料來源 | 沒有，因此只用平台內資料與 Admin 參考價 |
-| 智慧相機 | 手機或電腦相機、HTTPS（localhost 除外）；iPhone Safari 與 Android Chrome 都支援 | 未實機驗證；無法開相機時改用一般上傳 |
+| 智慧相機 | — | 已移除（上架照片改用一般上傳或系統相機）
 | 手機 AR 測量 | 支援 ARCore 的 Android 手機 + Chrome（含 Google Play Services for AR）、HTTPS（或透過 USB 轉接的 localhost） | 未實機驗證；iPhone（含 LiDAR 機型）的瀏覽器不支援 WebXR，測量頁只提供參考物拍照 |
 | 參考物拍照測量 | 手機相機（iPhone Safari、Android Chrome）、HTTPS（或 localhost）；列印的校正標記（`#/marker`，100% 比例）、A4 紙或標準尺寸卡片 | 合成照片與假相機測試通過；**未實機驗證**。OpenCV.js 由本機提供，不需連外網 |
 | 相機掃描 QR Code | 手機相機、HTTPS；不支援 BarcodeDetector 的瀏覽器需能連到 CDN 下載 jsQR | 未實機驗證；可手動輸入代碼 |

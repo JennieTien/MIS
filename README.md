@@ -131,7 +131,7 @@ Stored ─(品管未通過)→ Rejected → Donation；任何進行中狀態 →
 
 ## AI / AR 的誠實原則
 
-- **AI 品管（`backend/services/ai_vision.py`）**：預設的 `DemoVisionProvider` **不是 AI**，只做真實計算的照片品質檢查（解析度、亮度、清晰度），回傳時帶 `is_demo=true`，前端會標示「Demo・非 AI 判讀」；它不產生任何瑕疵或新舊程度判斷。`ClaudeVisionProvider` 只就外觀提出建議，賣家可以修改。任何 provider 都**不會**從照片判定電器功能（`function_claim` 固定為 `not_assessed`）。
+- **AI 品管（`backend/services/ai_vision.py`）**：上架頁的「AI 智慧品管」按鈕已移除（2026-12-05），以下程式保留但目前沒有畫面使用。預設的 `DemoVisionProvider` **不是 AI**，只做真實計算的照片品質檢查（解析度、亮度、清晰度），回傳時帶 `is_demo=true`，前端會標示「Demo・非 AI 判讀」；它不產生任何瑕疵或新舊程度判斷。`ClaudeVisionProvider` 只就外觀提出建議，賣家可以修改。任何 provider 都**不會**從照片判定電器功能（`function_claim` 固定為 `not_assessed`）。
 - **文案（`ai_copywriter.py`）**：預設的範本只組合賣家點選的事實；Claude 版本被限制只能使用同一份事實清單。生成後一律需要賣家確認才能送出。
 - **手機測量**：
   - AR（`frontend/js/ar.js`）使用 WebXR hit-test（Android Chrome + ARCore、HTTPS），由使用者點選端點，不會自動辨識物體尺寸。

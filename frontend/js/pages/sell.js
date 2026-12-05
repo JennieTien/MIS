@@ -1,14 +1,10 @@
 import { api, get, patch, post, put } from "../api.js";
 import { navigate } from "../app.js";
 import { arDiagnose } from "../ar.js";
-import { cameraDiagnose, openSmartCamera } from "../camera.js";
 import { MEASURE_METHOD, confirmDialog, dims, dimsList, esc, fmtDateTime, icon, price, run, toast } from "../ui.js";
 import { parseDim } from "../measure_math.js";
 
-const GRADE_TEXT = { like_new: "Like New 近全新", good: "Good 良好", fair: "Fair 使用痕跡明顯", poor: "Poor 磨損嚴重" };
-const CONF_TEXT = { high: "高", medium: "中", low: "低" };
-
-const STEP_NAMES = ["照片・AI 品管", "尺寸測量", "商品問答", "描述・送出審核"];
+const STEP_NAMES = ["商品照片", "尺寸測量", "商品問答", "描述・送出審核"];
 
 export async function render(view, { id, query }) {
   view.className = "view narrow";
@@ -29,9 +25,6 @@ export async function render(view, { id, query }) {
       <div class="tiny" style="margin-top:4px">修改完成後請在最後一步重新送出審核。<a href="#/listing/${item.id}">查看審核訊息</a></div></div>`;
   }
   let step = Math.min(Math.max(parseInt(query.get("step") || "0", 10) || 0, 0), 3);
-  let aiResult = null;
-  let pendingAnalyze = false;  // 智慧相機拍完後自動執行一次照片分析
-  const cam = cameraDiagnose();
   let copyInfo = item.description_source ? { provider: item.description_source } : null;
   const catById = (cid) => cats.find((c) => c.id === cid);
   const isElectric = () => !!catById(item.category_id ?? item.category?.id)?.is_electric;
@@ -43,7 +36,7 @@ export async function render(view, { id, query }) {
     return `
       <div class="row between"><button class="back" id="prev">${icon("chevL")} ${step === 0 ? "我的上架" : "上一步"}</button>
         <span class="badge ${item.listing_type === "donate" ? "free" : "info"}">${item.listing_type === "donate" ? "免費捐贈 Donate" : "出售 Sell"}</span></div>
-      <h1 class="page-title">${STEP_NAMES[step]}<span class="en">AI Smart Listing・Step ${step + 1} / 4</span></h1>
+      <h1 class="page-title">${STEP_NAMES[step]}<span class="en">Step ${step + 1} / 4</span></h1>
       <div class="stepper">${STEP_NAMES.map((_, i) => `<i class="${i <= step ? "on" : ""}"></i>`).join("")}</div>
       <div class="stack-lg">${revisionNote}${inner}</div>
       <div style="margin-top:26px"><button class="btn block lg" id="next">${nextLabel}</button></div>`;
@@ -53,7 +46,7 @@ export async function render(view, { id, query }) {
     view.querySelector("#prev").addEventListener("click", () => (step === 0 ? navigate("seller") : go(step - 1)));
   }
 
-  // ---------- Step 1：照片 + AI 品管 ----------
+  // ---------- Step 1：商品資料與照片 ----------
   function step1() {
     const photos = (item.photos || []).filter((p) => p.kind === "photo");
     const videos = (item.photos || []).filter((p) => p.kind === "video");
@@ -69,9 +62,6 @@ export async function render(view, { id, query }) {
 
       <div>
         <div class="label">商品外觀照片（至少 1 張，最多 8 張）</div>
-        ${cam.supported ? `<button type="button" class="btn block" id="smartcam" style="margin-bottom:8px" ${photos.length >= 8 ? "disabled" : ""}>${icon("camera").replace("<svg", '<svg style="width:18px;height:18px;vertical-align:-3px"')} 智慧相機拍攝</button>
-          <p class="tiny muted" style="margin:0 0 8px">依序引導拍正面、側面、${isElectric() ? "銘牌" : "背面"}與瑕疵處，並即時檢查光線、清晰度與穩定度（畫質檢查，不判斷新舊）。</p>`
-          : `<p class="tiny muted" style="margin:0 0 8px">無法使用智慧相機：${esc(cam.reason)}請改用下方上傳。</p>`}
         ${photos.length >= 8 ? `<p class="tiny muted" style="margin:0 0 8px">已達 8 張上限，要換照片請先刪除下方的照片。</p>` : `
         <label class="upload-zone" for="ph">
           <div>${icon("image")}<div class="small">從相簿或檔案選擇照片（可一次選多張）</div><span class="pill">選擇照片</span></div>
@@ -90,12 +80,6 @@ export async function render(view, { id, query }) {
         <label class="btn ghost sm" for="vd">${icon("camera")} 上傳運轉影片</label>
         <input id="vd" type="file" accept="video/mp4,video/webm,video/quicktime" hidden>
         <div class="thumbs">${videos.map((p) => `<div class="t"><video src="${esc(p.url)}" muted></video><span class="badge kind">影片</span><button data-del="${p.id}" aria-label="刪除">×</button></div>`).join("")}</div>
-      </div>
-
-      <div class="ai-box">
-        <div class="row between"><strong>${icon("spark").replace("<svg", '<svg style="width:18px;height:18px;vertical-align:-3px;color:var(--primary)"')} AI 智慧品管</strong>
-          <button class="btn soft sm" id="ai" ${photos.length ? "" : "disabled"}>分析照片</button></div>
-        <div id="ai-out" class="small" style="margin-top:8px">${aiResult ? aiHTML(aiResult) : '<span class="muted">上傳照片後可辨識商品類型、品牌型號、外觀評級與照片品質。AI 建議僅供參考，可逐項套用或修改，最終由工作人員人工品管。</span>'}</div>
       </div>
 
       <div class="field"><label>外觀新舊程度（賣家自評）</label><div class="stars input-stars" id="cond">
@@ -145,18 +129,6 @@ export async function render(view, { id, query }) {
     };
     $("#ph").addEventListener("change", onPhotos);
     $("#ph-cam").addEventListener("change", onPhotos);
-    $("#smartcam")?.addEventListener("click", (e) => run(e.currentTarget, async () => {
-      await persistText();
-      const left = 8 - (item.photos || []).filter((p) => p.kind === "photo").length;
-      let shots;
-      try { shots = await openSmartCamera({ isElectric: !!catById(+$("#cat").value)?.is_electric, maxShots: left }); }
-      catch (err) { toast(`${err.message}，請改用一般上傳`, true); return; }
-      if (!shots.length) return;
-      toast(`上傳 ${shots.length} 張照片中…`);
-      await upload(shots.map((x) => x.file), "photo");
-      pendingAnalyze = true;
-      draw();
-    }));
     $("#vd").addEventListener("change", async (e) => {
       toast("影片上傳中…");
       await persistText();
@@ -168,35 +140,6 @@ export async function render(view, { id, query }) {
       item = await api(`/api/seller/items/${item.id}/photos/${b.dataset.del}`, { method: "DELETE" });
       draw();
     })));
-    $("#ai").addEventListener("click", (e) => run(e.currentTarget, async () => {
-      await persistText();
-      $("#ai-out").innerHTML = '<span class="muted">分析中…</span>';
-      try { aiResult = await post(`/api/seller/items/${item.id}/ai/analyze`); }
-      catch (err) { $("#ai-out").innerHTML = `<span class="muted">${esc(err.message)}</span>`; return; }
-      $("#ai-out").innerHTML = aiHTML(aiResult);
-      bindAI();
-    }));
-    function bindAI() {
-      const r = aiResult;
-      if (!r) return;
-      const setVal = (sel, v, msg) => { $(sel).value = v; toast(msg || "已套用 AI 建議，仍可修改"); };
-      const actions = {
-        "ai-title": () => setVal("#title", r.product_name),
-        "ai-brand": () => setVal("#brand", r.brand),
-        "ai-model": () => setVal("#model", r.model_number),
-        "ai-cat": () => { $("#cat").value = r.category_id; $("#cat").dispatchEvent(new Event("change")); toast("已套用 AI 建議類別，仍可修改"); },
-        "ai-cond": () => { $("#cond").querySelector(`[data-n="${r.condition_suggestion}"]`).click(); toast("已套用外觀建議，仍可修改星數"); },
-        "ai-def": () => setVal("#defects", r.defects.join("、"), "已加入瑕疵說明，可再編輯"),
-      };
-      Object.entries(actions).forEach(([id, fn]) => $(`#${id}`)?.addEventListener("click", fn));
-      $("#ai-all")?.addEventListener("click", () => {
-        Object.keys(actions).forEach((id) => { if ($(`#${id}`)) actions[id](); });
-        toast("已套用全部 AI 建議，請逐項確認");
-      });
-      $("#ai-donate")?.addEventListener("click", () => run(null, async () => { await persistText(); await save({ listing_type: "donate" }); toast("已改為免費捐贈"); draw(); }));
-    }
-    bindAI();
-    if (pendingAnalyze) { pendingAnalyze = false; $("#ai").click(); }
     $("#next").addEventListener("click", (e) => run(e.currentTarget, async () => {
       await persistText();
       if (!item.title) throw new Error("請輸入商品名稱");
@@ -205,35 +148,6 @@ export async function render(view, { id, query }) {
       if (!item.seller_condition) throw new Error("請評估外觀新舊程度");
       go(1);
     }));
-  }
-
-  function aiHTML(r) {
-    const cat = r.category_guess ? cats.find((c) => c.slug === r.category_guess) : null;
-    const issues = (r.photo_checks || []).flatMap((c) => c.issues.map((i) => `${c.file.slice(0, 8)}…：${i}`));
-    const btn = (id, t = "套用") => `<button class="btn ghost sm" id="${id}">${t}</button>`;
-    const recog = [
-      r.product_name ? `<li>建議名稱：${esc(r.product_name)} ${btn("ai-title")}</li>` : "",
-      cat ? `<li>建議類別：${esc(cat.name)}${r.detected_type ? `（${esc(r.detected_type)}）` : ""} ${r.category_id ? btn("ai-cat") : ""}</li>`
-        : r.detected_type ? `<li>辨識類型：${esc(r.detected_type)}</li>` : "",
-      r.brand ? `<li>品牌：${esc(r.brand)} ${btn("ai-brand")}</li>` : "",
-      r.model_number ? `<li>型號：${esc(r.model_number)} ${btn("ai-model")}</li>` : "",
-    ].join("");
-    const cond = [
-      r.condition_grade ? `<li>外觀評級：<strong>${GRADE_TEXT[r.condition_grade]}</strong>${r.condition_notes ? `（${esc(r.condition_notes)}）` : ""} ${btn("ai-cond", `套用為 ${r.condition_suggestion} 星`)}</li>` : "",
-      r.defects?.length ? `<li>可見瑕疵：${r.defects.map(esc).join("、")} ${btn("ai-def", "加入說明")}</li>` : "",
-    ].join("");
-    const any = recog || cond;
-    return `
-      ${r.is_demo ? `<div class="notice demo" style="margin-bottom:8px"><strong>Demo・非 AI 判讀</strong>：${esc(r.notes[0] || "")}</div>`
-        : `<div class="row between"><span class="badge info">AI 建議（${esc(r.provider)}）${r.recognition_confidence ? `・辨識把握度${CONF_TEXT[r.recognition_confidence]}` : ""}</span>${any ? btn("ai-all", "全部套用") : ""}</div>`}
-      ${recog ? `<div class="label" style="margin-top:8px">商品辨識</div><ul>${recog}</ul>` : ""}
-      ${cond ? `<div class="label" style="margin-top:8px">外觀評估</div><ul>${cond}</ul>` : ""}
-      ${!r.is_demo && !any ? '<p class="muted">AI 無法從照片辨識商品或判斷外觀，請手動填寫，或依下方建議補拍。</p>' : ""}
-      <div class="label" style="margin-top:8px">照片品質（實際計算）</div>
-      <ul>${issues.length ? issues.map((i) => `<li>${esc(i)}</li>`).join("") : "<li>解析度、亮度、清晰度皆正常</li>"}</ul>
-      ${r.retake_suggestions?.length ? `<div class="label" style="margin-top:8px">補拍建議</div><ul>${r.retake_suggestions.map((i) => `<li>${esc(i)}</li>`).join("")}</ul>` : ""}
-      ${r.recommend_donation ? `<div class="notice warn" style="margin-top:8px">AI 評估外觀為 Poor，可能不適合出售，建議改為免費捐贈或環保回收（最後仍由工作人員判定）。<button class="btn ghost sm" id="ai-donate">改為捐贈</button></div>` : ""}
-      <p class="tiny muted" style="margin:8px 0 0">AI 不會從照片判定電器功能；功能以入庫品管時工作人員實際測試為準。${r.is_demo ? "" : esc(r.notes[0] || "")}</p>`;
   }
 
   // ---------- Step 2：商品尺寸（手動輸入／使用手機測量，二選一） ----------
@@ -468,7 +382,7 @@ export async function render(view, { id, query }) {
 function renderTypePicker(view) {
   view.innerHTML = `
     <h1 class="page-title">Upload items you want to sell...<span class="en">我要上架</span></h1>
-    <p class="muted">選擇刊登方式，接著用 AI 輔助完成拍照、測量與商品描述，全程只需點選、幾乎不用打字。</p>
+    <p class="muted">選擇刊登方式，接著上傳照片、測量尺寸、回答幾個問題，就能完成商品描述。</p>
     <div class="choice-big" style="margin-top:16px">
       <button class="choice-tile" data-t="sell"><strong>出售 Sell</strong><span class="small muted">設定售價，開學時由買家取貨</span></button>
       <button class="choice-tile" data-t="donate"><strong>免費捐贈 Donate</strong><span class="small muted">免費送給需要的學弟妹</span></button>

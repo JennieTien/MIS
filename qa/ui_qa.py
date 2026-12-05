@@ -370,6 +370,10 @@ with sync_playwright() as p:
         cap = (page.get_attribute("#ph", "capture"), page.get_attribute("#ph-cam", "capture"))
         check(f"[{vp}] 商品照片可以從相簿／檔案選擇，也可以直接拍照", "#ph 沒有 capture 且可多選、#ph-cam 為 environment",
               str(cap), cap == (None, "environment") and page.get_attribute("#ph", "multiple") is not None)
+        check(f"[{vp}] 上架第 1 步沒有「智慧相機拍攝」與「AI 智慧品管」", "兩者都不存在",
+              f"{page.locator('#smartcam').count()} / {page.locator('.ai-box').count()}",
+              page.locator("#smartcam").count() == 0 and page.locator(".ai-box").count() == 0
+              and "AI 智慧品管" not in page.inner_text("#view") and "智慧相機" not in page.inner_text("#view"))
         page.set_input_files("#ph", str(photo_path))
         settle(page, 1200)
         title = f"UI 介面刊登 {vp} {STAMP}"

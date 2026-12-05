@@ -25,7 +25,7 @@ def js():
 
 
 def sample_like_camera(im: Image.Image) -> tuple[list[int], int, int]:
-    """模擬前端 camera.js 的取樣：畫面中央 60%，縮到 240 px 寬。"""
+    """模擬前端相機畫面的取樣：畫面中央 60%，縮到 240 px 寬。"""
     W, H = im.size
     cw, ch = W * 0.6, H * 0.6
     w = 240
