@@ -274,30 +274,27 @@ with sync_playwright() as p:
         settle(page)
         page.click("#rsv")
         settle(page)
-        page.click("#go")
-        settle(page)
-        txt = page.inner_text("#view")
-        st = j(api.get(f"/api/items/{item_id}"))["status"]
-        check(f"[{vp}] 介面預訂：成功畫面＋商品變成已預訂", "顯示「選擇取貨時段」、狀態 reserved", f"{'選擇取貨時段' in txt} / {st}",
-              "選擇取貨時段" in txt and st == "reserved")
-        rid = j(api.get("/api/buyer/reservations", headers=H(buyer_tok)))["reservations"][0]["id"]
-        # 3-3 選取貨時段
-        page.goto(f"{B}/#/pickup/{rid}")
-        settle(page)
+        # 3-3 預訂頁：未選時段不能送出；選時段 → 付款並送出（確認對話框）
+        check(f"[{vp}] 未選取貨時段不能送出預訂", "送出按鈕停用", page.locator("#go").is_disabled(), page.locator("#go").is_disabled())
         page.click(f"[data-slot='{PICK['id']}']")
-        settle(page)
-        slot_now = j(api.get(f"/api/buyer/reservations/{rid}", headers=H(buyer_tok)))["pickup_slot"]
-        check(f"[{vp}] 介面選擇取貨時段並寫入資料庫", f"時段 #{PICK['id']}", slot_now and slot_now.get("id"),
-              bool(slot_now) and slot_now.get("id") == PICK["id"])
-        # 3-4 模擬付款（確認對話框）
-        page.click("#pay")
+        settle(page, 200)
+        page.click("#go")
         page.wait_for_selector("#cd-ok", timeout=5000)
         dialog = page.inner_text("#modal-root")
         check(f"[{vp}] 付款確認框標示為模擬交易", "包含「模擬」", dialog[:60].replace("\n", " "), "模擬" in dialog)
         page.click("#cd-ok")
         settle(page)
-        pay = j(api.get(f"/api/buyer/reservations/{rid}", headers=H(buyer_tok)))["payment"]
-        check(f"[{vp}] 介面模擬付款寫入資料庫", "state = paid", pay["state"], pay["state"] == "paid")
+        st = j(api.get(f"/api/items/{item_id}"))["status"]
+        rid = j(api.get("/api/buyer/reservations", headers=H(buyer_tok)))["reservations"][0]["id"]
+        txt = page.inner_text("#view")
+        check(f"[{vp}] 送出後下一頁顯示預訂完成＋商品變成已預訂", "顯示「已預訂完成・待取貨」、狀態 reserved",
+              f"{'已預訂完成・待取貨' in txt} / {st}", "已預訂完成・待取貨" in txt and st == "reserved"
+              and page.url.endswith(f"#/pickup/{rid}/done"))
+        res_now = j(api.get(f"/api/buyer/reservations/{rid}", headers=H(buyer_tok)))
+        slot_now, pay = res_now["pickup_slot"], res_now["payment"]
+        check(f"[{vp}] 送出預訂時一併寫入取貨時段", f"時段 #{PICK['id']}", slot_now and slot_now.get("id"),
+              bool(slot_now) and slot_now.get("id") == PICK["id"])
+        check(f"[{vp}] 送出預訂時一併寫入模擬付款", "state = paid", pay["state"], pay["state"] == "paid")
         qr_img = page.locator("img[src^='data:image/png']").count()
         check(f"[{vp}] 取貨頁顯示 QR Code 圖片", "≥ 1 張", qr_img, qr_img >= 1)
         qr_code = j(api.get(f"/api/buyer/reservations/{rid}", headers=H(buyer_tok)))["qr"]["code"]

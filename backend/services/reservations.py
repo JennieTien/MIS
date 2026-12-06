@@ -15,9 +15,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import state_machine as sm
-from ..models import Item, ItemStatus as S, Notification, Reservation, ResStatus, User, utcnow
+from ..models import Item, ItemStatus as S, Notification, OpenDaySlot, Reservation, ResStatus, User, utcnow
 from ..settings_store import reservation_limit
-from . import payments, qr
+from . import payments, qr, timeslots
 
 
 def lock(db: Session, rid: int) -> Reservation | None:
@@ -35,7 +35,25 @@ def open_count(db: Session, buyer_id: int) -> int:
                      .where(Reservation.buyer_id == buyer_id, Reservation.status.in_(ResStatus.OPEN))) or 0
 
 
-def reserve(db: Session, item_id: int, buyer: User, actor: User, actor_role: str = "buyer", channel: str = "online") -> Reservation:
+def assign_slot(db: Session, r: Reservation, slot_id: int) -> None:
+    """設定取貨時段（不 commit）。鎖定時段列（PostgreSQL：FOR UPDATE；SQLite 已由 BEGIN IMMEDIATE 序列化），避免超額。"""
+    slot = db.scalar(select(OpenDaySlot).where(OpenDaySlot.id == slot_id).with_for_update())
+    if not slot:
+        raise HTTPException(404, "時段不存在")
+    if timeslots.slot_ended(slot):
+        raise HTTPException(400, "此時段已結束，請選擇其他時段")
+    if r.pickup_slot_id != slot.id:
+        booked = db.scalar(select(func.count()).select_from(Reservation).where(
+            Reservation.pickup_slot_id == slot.id, Reservation.status.in_(ResStatus.OPEN))) or 0
+        if booked >= slot.capacity:
+            raise HTTPException(409, "此時段已額滿")
+    r.pickup_slot_id = slot.id
+
+
+def reserve(db: Session, item_id: int, buyer: User, actor: User, actor_role: str = "buyer", channel: str = "online",
+            slot_id: int | None = None, pay: bool = False) -> Reservation:
+    """建立預訂。線上預訂可一併指定取貨時段（slot_id）與模擬付款（pay），三者在同一個交易內完成：
+    任一步失敗就整筆回滾，不會留下「已保留商品但沒時段／沒付款」的半成品訂單。"""
     item = db.get(Item, item_id)
     if not item or item.status not in S.PUBLIC:
         raise HTTPException(404, "找不到商品")
@@ -69,10 +87,19 @@ def reserve(db: Session, item_id: int, buyer: User, actor: User, actor_role: str
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, "此商品已被預訂")
+    try:
+        if slot_id is not None:
+            assign_slot(db, r, slot_id)
+        if pay and payments.requires_payment(r):
+            payments.create(db, r, buyer, "online_mock")
+    except HTTPException:
+        db.rollback()
+        raise
     qr.issue(db, "pickup", r.id, buyer.id)
     note = "" if frm == S.AVAILABLE else "此商品尚未完成入庫與品管，完成後才能取貨，若品管未通過預訂會自動取消並退款。"
+    nxt = "請於選定的 Open Day 時段出示取貨 QR Code。" if r.pickup_slot_id else "請選擇 Open Day 取貨時段。"
     db.add(Notification(user_id=buyer.id, title="預訂成功",
-                        body=f"已為您保留「{item.title}」，請選擇 Open Day 取貨時段。{note}"))
+                        body=f"已為您保留「{item.title}」，{nxt}{note}"))
     db.add(Notification(user_id=item.seller_id, title="您的商品已被預訂", body=f"「{item.title}」已被同學預訂。"))
     db.commit()
     db.refresh(r)

@@ -20,6 +20,7 @@ const ROUTES = [
   ["buyer", { load: () => import("./pages/buyer.js"), auth: true, roles: ["buyer"] }],
   ["reserve/:id", { load: () => import("./pages/reserve.js"), auth: true, roles: ["buyer"] }],
   ["pickup/:id", { load: () => import("./pages/pickup.js"), auth: true, roles: ["buyer"] }],
+  ["pickup/:id/done", { load: () => import("./pages/pickup.js"), auth: true, roles: ["buyer"] }],  // 剛送出預訂
   ["staff", { load: () => import("./pages/staff.js"), auth: true, roles: ["staff"] }],
   ["admin", { load: () => import("./pages/admin.js"), auth: true, roles: ["admin"] }],
   ["me", { load: () => import("./pages/me.js"), auth: true }],

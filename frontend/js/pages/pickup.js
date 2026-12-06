@@ -8,22 +8,33 @@ export async function render(view, { id }) {
   let chosen = r.pickup_slot?.id ?? null;
   const active = r.status === "active";
   const pay = r.payment;
-  // 取貨進度：預訂 → 選時段 → 付款（模擬；捐贈免付）→ 工作人員交付 → 確認收貨
+  const justDone = location.hash.endsWith("/done");  // 剛從預訂頁送出
+  // 取貨進度：選時段 → 付款（模擬；捐贈免付）→ 預訂完成・待取貨 → 工作人員交付 → 確認收貨
+  const handed = ["handed_over", "completed"].includes(r.status);
   const done = {
-    reserved: true,
-    slot: !!r.pickup_slot || ["handed_over", "completed"].includes(r.status),
+    slot: !!r.pickup_slot || handed,
     paid: !pay.required || pay.state === "paid",
-    handed: ["handed_over", "completed"].includes(r.status),
+    handed,
     completed: r.status === "completed",
   };
-  const stepList = [["reserved", "完成預訂"], ["slot", "選擇取貨時段"],
-    ["paid", pay.required ? "付款（模擬交易）" : "免費捐贈・不需付款"], ["handed", "工作人員掃描 QR Code 交付"], ["completed", "驗收並確認收貨"]];
+  done.reserved = done.slot && done.paid;
+  const stepList = [["slot", "選擇取貨時段"], ["paid", pay.required ? "付款（模擬交易）" : "免費捐贈・不需付款"],
+    ["reserved", "預訂完成・待取貨"], ["handed", "工作人員掃描 QR Code 交付"], ["completed", "驗收並確認收貨"]];
   const nowKey = stepList.find(([k]) => !done[k])?.[0];
   const ended = ["cancelled", "no_show"].includes(r.status);
+  const ready = active && done.reserved;  // 已選時段且已付款：顯示取貨 QR Code
 
   view.innerHTML = `
     <a class="back" href="#/buyer">${icon("chevL")} 我的預訂</a>
     <h1 class="page-title">Open Day Pickup<span class="en">${esc(ov.open_day.name || "Open Day")} 取貨</span></h1>
+    ${ready ? `
+      <div class="card center" style="margin-bottom:16px">
+        ${justDone ? `<div class="success-mark">${icon("check")}</div>` : ""}
+        <h2 style="margin:0">已預訂完成・待取貨</h2>
+        <p class="small muted" style="margin:6px 0 12px">${slotText(r.pickup_slot)}・${esc(ov.open_day.location || "")}</p>
+        ${r.qr?.image ? `<div class="qr-box"><img src="${r.qr.image}" alt="取貨 QR Code"><code>${esc(r.qr.code)}</code>
+          <p class="small" style="margin:8px 0 0">Open Day 當天出示給工作人員掃描</p></div>` : `<p class="muted">QR Code 無法使用，請聯絡工作人員。</p>`}
+      </div>` : ""}
     <div class="lrow"><div class="pic">${thumb(it)}</div><div class="grow">
       <div class="row between" style="align-items:flex-start"><div class="ttl">${esc(it.title)}</div>${resBadge(r.status)}</div>
       <div class="sub" style="color:var(--primary-ink)">${price(it)}</div>
@@ -34,14 +45,14 @@ export async function render(view, { id }) {
     ${ended ? "" : `<ol class="steps" style="margin-top:16px">${stepList.map(([k, t], i) =>
       `<li class="${done[k] ? "done" : k === nowKey ? "now" : "todo"}"><div class="n">${done[k] ? "✓" : i + 1}</div><div><strong>${t}</strong></div></li>`).join("")}</ol>`}
 
-    ${active && pay.required ? `
+    ${active && pay.required && pay.state !== "paid" ? `
       <div class="card stack" style="margin-top:16px">
         <div class="row between"><div class="card-title" style="margin:0">付款</div><span class="badge demo">模擬交易</span></div>
-        ${pay.state === "paid" ? `<p class="small" style="margin:0">已記錄 NT$ ${pay.payment.amount.toLocaleString()}（${esc(pay.payment.method_label)}・${fmtDateTime(pay.payment.created_at)}）。</p>`
-          : `<p class="small" style="margin:0">可以現在先完成模擬付款，或 Open Day 當天由工作人員登記現場收款。未付款的訂單無法交付。</p>
-             <button class="btn block" id="pay">模擬付款 NT$ ${Number(it.price).toLocaleString()}</button>`}
+        <p class="small" style="margin:0">完成付款並選好取貨時段後，才會產生取貨 QR Code。</p>
+        <button class="btn block" id="pay">模擬付款 NT$ ${Number(it.price).toLocaleString()}</button>
         <p class="tiny muted" style="margin:0">金流尚未串接：這只是模擬紀錄，不會實際扣款，平台也不會撥款給賣家。付款不會讓訂單完成，仍需當天交付並確認收貨。</p>
       </div>` : ""}
+    ${pay.state === "paid" ? `<p class="tiny muted" style="margin-top:10px">已記錄 NT$ ${pay.payment.amount.toLocaleString()}（${esc(pay.payment.method_label)}・${fmtDateTime(pay.payment.created_at)}）・模擬交易，未實際扣款。</p>` : ""}
 
     ${r.status === "handed_over" ? `
       <div class="card" style="margin-top:16px;border:2px solid var(--warn)">
@@ -50,13 +61,12 @@ export async function render(view, { id }) {
         <button class="btn block lg ok" id="rcv">確認收貨</button></div>` : ""}
 
     ${active ? `
-      <div class="section-head"><h2>選擇取貨時段</h2></div>
-      <p class="small muted" style="margin-top:-6px">地點：${esc(ov.open_day.location || "")}</p>
-      <div id="slots">${slotPicker(slots, chosen, { disabledFn: (s) => s.ended })}</div>
-      <p class="tiny muted">已結束的時段無法選擇。</p>
-      <div class="section-head"><h2>專屬取貨 QR Code</h2></div>
-      ${r.qr?.image ? `<div class="qr-box"><img src="${r.qr.image}" alt="取貨 QR Code"><code>${esc(r.qr.code)}</code>
-        <p class="small" style="margin:8px 0 0">Open Day 當天出示給工作人員掃描</p></div>` : `<p class="muted">QR Code 無法使用，請聯絡工作人員。</p>`}
+      <details style="margin-top:16px" ${r.pickup_slot ? "" : "open"}>
+        <summary class="section-head" style="cursor:pointer"><h2 style="display:inline">${r.pickup_slot ? "更改取貨時段" : "選擇取貨時段"}</h2>${r.pickup_slot ? ` <span class="small muted">（點擊展開）</span>` : ""}</summary>
+        <p class="small muted">地點：${esc(ov.open_day.location || "")}</p>
+        <div id="slots">${slotPicker(slots, chosen, { disabledFn: (s) => s.ended })}</div>
+        <p class="tiny muted">已結束的時段無法選擇。</p>
+      </details>
       <button class="btn danger block" id="cancel" style="margin-top:18px">取消預訂</button>` : ""}
     ${r.status === "completed" ? `<div class="center" style="margin-top:20px"><div class="success-mark">${icon("check")}</div><p>訂單已完成，感謝使用 NCCU Dorm Market！</p>
       <a class="btn ghost" href="#/transactions">查看交易紀錄</a></div>` : ""}

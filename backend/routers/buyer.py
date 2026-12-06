@@ -1,13 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..auth import require_role
 from ..database import get_db
-from ..models import OpenDaySlot, Reservation, ResStatus, User
+from ..models import Reservation, ResStatus, User
 from ..serializers import reservation_out
-from ..services import timeslots, payments, reservations as svc
+from ..services import payments, reservations as svc
 from ..settings_store import reservation_limit
 
 router = APIRouter(prefix="/api/buyer", tags=["buyer"])
@@ -16,6 +16,8 @@ buyer_only = require_role("buyer")
 
 class ReserveBody(BaseModel):
     item_id: int
+    slot_id: int | None = None  # 送出預訂時一併選定取貨時段
+    pay: bool = False           # 送出預訂時一併完成模擬付款（免費捐贈忽略）
 
 
 class SlotBody(BaseModel):
@@ -32,7 +34,7 @@ def own_res(db: Session, rid: int, user: User, for_update: bool = False) -> Rese
 
 @router.post("/reservations")
 def reserve(body: ReserveBody, user: User = Depends(buyer_only), db: Session = Depends(get_db)):
-    r = svc.reserve(db, body.item_id, user, user, "buyer")
+    r = svc.reserve(db, body.item_id, user, user, "buyer", slot_id=body.slot_id, pay=body.pay)
     return reservation_out(db, r, user, with_qr=True)
 
 
@@ -61,18 +63,7 @@ def choose_slot(rid: int, body: SlotBody, user: User = Depends(buyer_only), db: 
     r = own_res(db, rid, user, for_update=True)
     if r.status != ResStatus.ACTIVE:
         raise HTTPException(409, "此預訂無法變更取貨時段")
-    # 鎖定時段列（PostgreSQL：FOR UPDATE；SQLite 已由 BEGIN IMMEDIATE 序列化），避免超額
-    slot = db.scalar(select(OpenDaySlot).where(OpenDaySlot.id == body.slot_id).with_for_update())
-    if not slot:
-        raise HTTPException(404, "時段不存在")
-    if timeslots.slot_ended(slot):
-        raise HTTPException(400, "此時段已結束，請選擇其他時段")
-    if r.pickup_slot_id != slot.id:
-        booked = db.scalar(select(func.count()).select_from(Reservation).where(
-            Reservation.pickup_slot_id == slot.id, Reservation.status.in_(ResStatus.OPEN))) or 0
-        if booked >= slot.capacity:
-            raise HTTPException(409, "此時段已額滿")
-    r.pickup_slot_id = slot.id
+    svc.assign_slot(db, r, body.slot_id)
     db.commit()
     return reservation_out(db, r, user, with_qr=True)
 

@@ -102,6 +102,27 @@ def test_ended_pickup_slot_cannot_be_chosen(client, H):
     assert r.status_code == 400 and "已結束" in r.json()["detail"]
 
 
+def test_reserve_with_slot_and_payment_in_one_submit(client, H):
+    """預訂頁一次送出：選時段＋模擬付款＋保留商品同時完成；任一步失敗整筆回滾。"""
+    seller, buyer = login(client, "p4.seller2@g.nccu.edu.tw"), login(client, "p4.buyer3@g.nccu.edu.tw")
+    iid = _available(client, H, seller, "一次送出小書桌", price=500)
+    past, slot = _pickup_slot(client, H, date="2020-09-01"), _pickup_slot(client, H)
+
+    # 時段已結束 → 整筆失敗：商品沒被保留、沒有訂單也沒有付款
+    r = client.post("/api/buyer/reservations", headers=buyer, json={"item_id": iid, "slot_id": past["id"], "pay": True})
+    assert r.status_code == 400
+    assert _item(client, H, iid)["status"] == "available"
+    assert all(x["item"]["id"] != iid for x in client.get("/api/buyer/reservations", headers=buyer).json()["reservations"])
+
+    r = client.post("/api/buyer/reservations", headers=buyer, json={"item_id": iid, "slot_id": slot["id"], "pay": True})
+    assert r.status_code == 200, r.text
+    res = r.json()
+    assert res["status"] == "active" and res["pickup_slot"]["id"] == slot["id"]
+    assert res["payment"]["state"] == "paid" and res["payment"]["payment"]["method"] == "online_mock"
+    assert res["qr"]["code"]
+    assert _item(client, H, iid)["status"] == "reserved"
+
+
 # ---------- 完整出售流程：線上模擬付款 → QR 交付 → 確認收貨 ----------
 
 def test_full_sale_flow_with_mock_payment(client, H):
