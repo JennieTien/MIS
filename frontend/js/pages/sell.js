@@ -338,7 +338,7 @@ export async function render(view, { id, query }) {
           <div class="tiny muted">${item.dims.length ? `${item.dims.length}×${item.dims.width}×${item.dims.height} cm` : "尚未填寫尺寸"}</div></div>
       </div>
       <div class="field">
-        <div class="row between"><label for="desc" style="margin:0">Briefly describe the usage and condition</label>
+        <div class="row between"><label for="desc" style="margin:0">商品說明欄</label>
           <button type="button" class="btn soft sm" id="gen">${icon("spark").replace("<svg", '<svg style="width:15px;height:15px"')} 生成描述</button></div>
         <textarea id="desc" class="textarea" maxlength="300" style="margin-top:8px" placeholder="Please describe the item's condition, purchase date, any defects, and more...">${esc(item.description)}</textarea>
         <div class="row between"><span class="tiny muted" id="src">${esc(label(copyInfo?.provider))}</span><span class="counter" id="cnt">${item.description.length}/300</span></div>
