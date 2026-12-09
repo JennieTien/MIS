@@ -279,8 +279,8 @@ export async function render(view, { id, query }) {
         </div></div>
       <div class="field"><div class="label">使用時間</div>${ch("usage_period", { lt1: "一年內", "1to2": "1–2 年", gt2: "2 年以上" }, item.usage_period)}</div>
       <div class="field"><div class="label">是否有說明書</div>${ch("has_manual", { true: "有", false: "無" }, item.has_manual)}</div>
-      <div class="field"><div class="label">是否附配件</div>${ch("accessories", { full: "完整", partial: "部分", none: "無" }, item.accessories)}</div>
-      <div class="field"><div class="label">功能測試狀態</div>${elec
+      <div class="field"><div class="label">是否附配件<span class="tiny muted">（可於商品說明欄中補充說明）</span></div>${ch("accessories", { full: "完整", partial: "部分", none: "無" }, item.accessories)}</div>
+      <div class="field"><div class="label">功能測試狀態<span class="tiny muted">（可於商品說明欄中補充說明）</span></div>${elec
           ? ch("function_status", { normal: "測試正常", partial: "部分異常", not_tested: "尚未測試" }, item.function_status)
           : ch("function_status", { normal: "功能正常", partial: "部分異常", not_applicable: "不適用（無功能可測）" }, item.function_status)}
         <div class="tiny muted" style="margin-top:4px">此為賣家申報，買家看到的功能狀態以工作人員品管實測為準；未測試者標示 Not Tested。</div></div>
