@@ -1,0 +1,33 @@
+# Render Blueprint：Dashboard → New → Blueprint → 選這個 repo
+# 免費方案（展示用）：沒有永久磁碟，重新部署或重啟後 SQLite 資料與上傳照片會清空；閒置 15 分鐘會休眠。
+# 免費方案擋 SMTP（25/465/587），所以驗證信改走 Brevo HTTPS API（BREVO_API_KEY / BREVO_SENDER）。
+# 標示 sync: false 的變數是機密，第一次建立時 Render 會要求在 Dashboard 填入，不會寫進 Git。
+services:
+  - type: web
+    name: nccu-dorm-market
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /api/health
+    envVars:
+      - key: DX_DEV_MODE
+        value: "0"
+      - key: DX_SEED_DEMO
+        value: "0"
+      - key: DX_EMAIL_DOMAIN
+        value: g.nccu.edu.tw
+      - key: DX_ADMIN_EMAILS
+        sync: false
+      - key: DX_REVIEWER_USERNAME
+        value: reviewer
+      - key: DX_REVIEWER_PASSWORD_HASH
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER
+        sync: false
+      - key: DX_COOKIE_SECURE
+        value: "1"
+      # Render 的代理會帶 X-Forwarded-For；讓 uvicorn 採用它，審核登入的失敗鎖定才會以使用者 IP 計算
+      - key: FORWARDED_ALLOW_IPS
+        value: "*"

@@ -14,4 +14,5 @@ COPY frontend ./frontend
 RUN mkdir -p /app/data/uploads
 
 EXPOSE 8000
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Render 等平台會用 PORT 指定連接埠；本機與 docker compose 沒設定時用 8000
+CMD ["sh", "-c", "exec uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

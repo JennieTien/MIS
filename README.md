@@ -82,12 +82,34 @@ export DX_REVIEWER_PASSWORD_HASH='pbkdf2_sha256$...'   # 保留單引號
 3. 電腦開 Chrome 輸入 `chrome://inspect`（Edge 用 `edge://inspect`）→ Port forwarding → 新增 `8000` → `localhost:8000`，勾選 Enable
 4. 手機 Chrome 打開 `http://localhost:8000`
 
+## 部署到 Render（免費方案，展示用）
+
+專案根目錄的 `render.yaml` 是 Render Blueprint，用 `Dockerfile` 建置。
+
+1. 註冊 [Brevo](https://www.brevo.com)（寄驗證信用，免費方案一天 300 封）：
+   - Senders, Domains & Dedicated IPs → Senders → 新增並驗證寄件信箱
+   - SMTP & API → API Keys → 產生 API 金鑰
+2. Render Dashboard → New → Blueprint → 選這個 GitHub repo
+3. 依提示填入機密變數：
+   - `BREVO_API_KEY`：步驟 1 的 API 金鑰
+   - `BREVO_SENDER`：例如 `NCCU Dorm Market <你的寄件信箱>`
+   - `DX_REVIEWER_PASSWORD_HASH`：`python -m backend.reviewer_auth` 產生的雜湊，**不要加引號**
+   - `DX_ADMIN_EMAILS`：管理者的政大信箱
+4. 部署完成後打開 `https://<服務名稱>.onrender.com`；審核後台在 `/#/review/login`
+
+免費方案的限制：
+- 沒有永久磁碟：重新部署、重啟或休眠後，SQLite 資料與上傳照片都會清空
+- 閒置 15 分鐘會休眠，下次開啟要等約一分鐘；休眠時自動提醒不會執行
+- 擋住 SMTP 連接埠（25、465、587），所以要用 Brevo 寄信
+- 要長期保存資料，請改用付費方案並掛載磁碟到 `/app/data`，或設定 `DX_DATABASE_URL` 改用外部 PostgreSQL（照片仍需磁碟）
+
 ## 環境變數
 
 | 變數 | 預設 | 說明 |
 |---|---|---|
-| `DX_DEV_MODE` | `1` | `0` 時 API 不回傳驗證碼；未設定 SMTP 時寄送會失敗 |
+| `DX_DEV_MODE` | `1` | `0` 時 API 不回傳驗證碼；未設定 Brevo 或 SMTP 時寄送會失敗 |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURITY` / `SMTP_USER` / `SMTP_PASSWORD` / `SMTP_FROM` | — | 設定後改用 SMTP 寄送驗證碼 |
+| `BREVO_API_KEY` / `BREVO_SENDER` | — | 設定後改用 Brevo HTTPS API 寄送驗證碼（優先於 SMTP）；`BREVO_SENDER` 須是 Brevo 已驗證的寄件信箱 |
 | `DX_EMAIL_DOMAIN` | `g.nccu.edu.tw` | 允許登入的信箱網域 |
 | `DX_ADMIN_EMAILS` | `admin@g.nccu.edu.tw` | 首次登入即成為 Admin 的信箱（逗號分隔） |
 | `DX_AI_PROVIDER` | `demo` | `claude`：用 Claude（`claude-opus-5-5`）做外觀分析與文案潤飾，需要 `ANTHROPIC_API_KEY` |

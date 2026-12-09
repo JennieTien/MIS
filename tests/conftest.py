@@ -13,6 +13,7 @@ os.environ["DX_SEED_DEMO"] = "1"
 os.environ["DX_AI_PROVIDER"] = "demo"
 os.environ["DX_REMINDER_INTERVAL_MIN"] = "0"  # 測試中不啟動背景提醒，改由測試直接呼叫
 os.environ.pop("SMTP_HOST", None)
+os.environ.pop("BREVO_API_KEY", None)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi.testclient import TestClient  # noqa: E402

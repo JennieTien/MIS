@@ -53,7 +53,7 @@ def request_code(body: CodeRequest, db: Session = Depends(get_db)):
         db.delete(email_code)
         db.commit()
         log.warning("Verification email could not be delivered")
-        raise HTTPException(503, "Email delivery is unavailable. Check the SMTP settings and try again.") from exc
+        raise HTTPException(503, "Email delivery is unavailable. Check the email settings and try again.") from exc
     resp = {"sent": True, "channel": channel}
     if DEV_MODE and channel == "dev-log":
         resp["dev_code"] = code  # 僅 Dev 模式；前端會標示「Dev 模式驗證碼」

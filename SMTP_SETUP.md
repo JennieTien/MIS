@@ -31,3 +31,7 @@ Docker 映像檔與 compose 都固定 `DX_DEV_MODE=0`：沒有設定 SMTP 時，
 ## 確認寄送成功
 
 在登入頁輸入信箱並寄送驗證碼，到收件匣和垃圾郵件匣確認。寄送成功時 API 回應 `channel: smtp`；失敗時回傳 HTTP 503，並刪除該驗證碼，使用者可重新寄送。後端 log 會記錄 SMTP 連線錯誤，但不會印出正式環境的驗證碼或 SMTP 密碼。
+
+## Render 免費方案（Brevo API）
+
+Render 免費方案擋住 SMTP 連接埠（25、465、587），寄信會逾時。請改設定 `BREVO_API_KEY` 與 `BREVO_SENDER`（Brevo 已驗證的寄件信箱），程式會改走 HTTPS API，並忽略 SMTP 設定。步驟見 README「部署到 Render」。
