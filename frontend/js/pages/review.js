@@ -27,7 +27,8 @@ function header(me, active, unread = 0) {
   return `
     <div class="row between" style="flex-wrap:wrap;gap:8px">
       <h1 class="page-title" style="margin:0">Reviewer Console<span class="en">商品上架審核・共用帳號 ${esc(me.account)}</span></h1>
-      <button class="btn ghost sm" id="rv-logout">登出審核帳號</button></div>
+      <div class="row" style="gap:8px"><a class="btn ghost sm" href="#/market" id="rv-to-market">回到 Marketplace</a>
+        <button class="btn ghost sm" id="rv-logout">登出審核帳號</button></div></div>
     <nav class="tabs review-tabs" style="margin:14px 0 16px" aria-label="審核後台">
       ${REVIEW_TABS.map(([k, en, zh]) => `<a href="#/review/${k}" class="${k === active ? "on" : ""}">${zh}<span class="tiny"> ${en}</span>${k === "messages" && unread ? ` <span class="badge bad">${unread}</span>` : ""}</a>`).join("")}
     </nav>`;
@@ -49,14 +50,15 @@ export async function renderLogin(view) {
     <div class="hero"><h1>Reviewer Console</h1></div>
     <div class="card stack" style="margin-top:18px">
       <h2>商品審核人員登入</h2>
-      <p class="muted small">此入口僅供負責商品上架審核的工作人員使用，請使用系統管理者提供的共用審核帳號。一般買家與賣家請使用<a href="#/login">政大信箱登入</a>。</p>
+      <p class="muted small">此入口僅供負責商品上架審核的工作人員使用，請使用系統管理者提供的共用審核帳號。</p>
       <form id="rf" class="stack" autocomplete="on">
         <div class="field"><label for="ru">審核帳號</label><input id="ru" class="input" autocomplete="username" required maxlength="60"></div>
         <div class="field"><label for="rp">密碼</label><input id="rp" class="input" type="password" autocomplete="current-password" required maxlength="200"></div>
         <button class="btn block lg" type="submit">登入審核後台</button>
       </form>
       <p class="tiny muted" style="margin:0">審核紀錄只會記錄共用審核帳號，不代表個別操作人員。連續輸入錯誤 5 次將暫停登入 15 分鐘。</p>
-    </div>`;
+    </div>
+    <p class="center tiny muted" style="margin-top:14px">一般買家與賣家請由 <a href="#/login" id="to-student">學生登入</a></p>`;
   view.querySelector("#ru").focus();
   view.querySelector("#rf").addEventListener("submit", (e) => {
     e.preventDefault();

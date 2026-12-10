@@ -82,7 +82,8 @@ function renderNav(path) {
     document.getElementById("tabbar").innerHTML = REVIEW_NAV.map(([p, ic, en, zh]) =>
       `<a href="#/${p}" class="${cur === p ? "active" : ""}" aria-label="${zh}">${icon(ic)}<span>${en}</span></a>`).join("");
     document.getElementById("topnav").innerHTML = `<span class="small muted" style="align-self:center">Reviewer Console</span>` +
-      REVIEW_NAV.map(([p, , en]) => `<a href="#/${p}" class="${cur === p ? "active" : ""}">${en}</a>`).join("");
+      REVIEW_NAV.map(([p, , en]) => `<a href="#/${p}" class="${cur === p ? "active" : ""}">${en}</a>`).join("") +
+      `<a href="#/market">回到 Marketplace</a>`;
     return;
   }
   const alias = { item: "market", reserve: "buyer", pickup: "buyer", storage: "seller", listing: "seller", measure: "sell", checkin: "staff", seller: "me", notifications: "me", login: "login",
