@@ -28,7 +28,7 @@ def _credential_hint() -> str:
 
 def status(db: Session) -> dict:
     last_real = db.scalar(select(func.max(AIAnalysis.created_at)).where(
-        AIAnalysis.is_demo.is_(False), AIAnalysis.kind.in_(["vision", "copy"])))
+        AIAnalysis.is_demo.is_(False), AIAnalysis.kind.in_(["vision", "copy", "marketing_copy"])))
     cred = _credential_hint()
     provider = "claude" if AI_PROVIDER == "claude" else "demo"
     if provider == "demo":
@@ -49,6 +49,7 @@ def status(db: Session) -> dict:
             "recognition": "claude" if provider == "claude" else "demo",
             "condition": "claude" if provider == "claude" else "demo",
             "description": "claude" if provider == "claude" else "demo-template",
+            "marketing": "claude" if provider == "claude" else "demo-template",
             "pricing": "rule-based",
             "ar": "device-webxr",
         },

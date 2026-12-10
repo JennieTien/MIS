@@ -209,12 +209,12 @@ export async function renderDetail(view, { id, query }) {
             ${it.brand || it.model_number ? `<tr><th>品牌／型號</th><td>${esc([it.brand, it.model_number].filter(Boolean).join(" "))}</td></tr>` : ""}
             ${it.defects_note ? `<tr><th>瑕疵說明</th><td>${esc(it.defects_note)}</td></tr>` : ""}
           </table>
-          <div class="label" style="margin-top:10px">商品描述</div>
+          <div class="label" style="margin-top:10px">商品描述 <span class="badge ${it.description_type === "marketing" ? "ok" : "info"}">${it.description_type === "marketing" ? "賣家選用行銷描述" : "一般描述"}</span></div>
           <p class="small" style="margin:4px 0 0;white-space:pre-wrap">${esc(it.description) || '<span class="muted">（無）</span>'}</p>
         </div>
 
         <div class="card"><div class="card-title">AI 商品辨識與外觀分析 <span class="tiny muted">僅供參考</span></div>
-          ${v ? `<div class="small">${v.is_demo ? '<span class="badge demo">Demo（非 AI）</span>' : `<span class="badge info">${esc(v.provider)}</span>`} <span class="tiny muted">${fmtDateTime(v.created_at)}</span></div>
+          ${v ? `<div class="small">${v.is_demo ? '<span class="badge">系統照片檢查</span>' : `<span class="badge info">${esc(v.provider)}</span>`} <span class="tiny muted">${fmtDateTime(v.created_at)}</span></div>
             <dl class="kv" style="margin-top:6px">
               <dt>辨識</dt><dd>${esc(v.detected_type || v.product_name || "無法判斷")}${v.recognition_confidence ? `（可信度${CONF_TEXT[v.recognition_confidence]}）` : ""}</dd>
               ${v.brand || v.model_number ? `<dt>品牌／型號</dt><dd>${esc([v.brand, v.model_number].filter(Boolean).join(" "))}</dd>` : ""}
@@ -224,7 +224,7 @@ export async function renderDetail(view, { id, query }) {
               ${(v.retake_suggestions || []).length ? `<dt>補拍建議</dt><dd>${v.retake_suggestions.map(esc).join("；")}</dd>` : ""}
             </dl>` : `<p class="small muted">賣家沒有執行 AI 照片分析</p>`}
           ${ar ? `<div class="small" style="margin-top:8px">AR 原始量測：${ar.length_cm}×${ar.width_cm}×${ar.height_cm} cm</div>` : ""}
-          ${it.ai?.copy ? `<div class="tiny muted" style="margin-top:6px">描述草稿來源：${esc(it.ai.copy.is_demo ? "Demo 範本" : it.ai.copy.provider)}（賣家已確認）</div>` : ""}
+          ${it.ai?.copy ? `<div class="tiny muted" style="margin-top:6px">描述草稿來源：${esc(it.ai.copy.is_demo ? "系統自動生成" : `AI（${it.ai.copy.provider}）`)}（賣家已確認）</div>` : ""}
         </div>
       </div>
 

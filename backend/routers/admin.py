@@ -10,10 +10,10 @@ from .. import state_machine as sm
 from ..auth import ROLES, is_allowed_email, normalize_email, require_role, user_out
 from ..config import TAIPEI
 from ..database import get_db
-from ..models import (AuditLog, Category, Inspection, Item, ItemStatus as S,
-                      MockPayment, Notification, OpenDaySlot, Reservation, ResStatus, StorageSlot, User, ReminderLog)
+from ..models import (AuditLog, CartRentalSettings, Category, Inspection, Item, ItemStatus as S,
+                      MockPayment, Notification, OpenDaySlot, Reservation, ResStatus, StorageSlot, User, ReminderLog, utcnow)
 from ..serializers import (dt, inspection_out, item_out, openday_slot_out, reservation_out, slot_out)
-from ..services import ai_status, checkin, payments as pay_svc, reservations as res_svc
+from ..services import ai_status, checkin, large_item, payments as pay_svc, reservations as res_svc
 from ..services import review as review_svc
 from ..services.reminders import run_reminders
 from ..settings_store import SETTING_SPECS, all_settings, set_setting
@@ -57,6 +57,56 @@ def put_settings(body: dict, user: User = Depends(admin_only), db: Session = Dep
     sm.log(db, user, "settings_update", detail=", ".join(body.keys()))
     db.commit()
     return all_settings(db)
+
+
+# ---------- 大型商品推車租借提醒 ----------
+class CartRentalBody(BaseModel):
+    enabled: bool
+    max_dimension_threshold_cm: Optional[float] = Field(default=None, gt=0, le=1000)
+    volume_threshold_cm3: Optional[float] = Field(default=None, gt=0, le=1_000_000_000)
+    rental_location_name: str = Field(default="", max_length=100)
+    rental_location_address: str = Field(default="", max_length=200)
+    rental_method: str = Field(default="", max_length=1000)
+    opening_hours: str = Field(default="", max_length=200)
+    rental_notes: str = Field(default="", max_length=1000)
+
+
+def _cart_preview(db: Session, s: CartRentalSettings | None) -> dict:
+    """依目前設定，即時計算公開商品中有多少件會顯示推車提醒（方便管理員調整門檻）。"""
+    counts = {"large": 0, "not_large": 0, "unknown": 0}
+    examples = []
+    for it in db.scalars(select(Item).where(Item.status.in_(S.PUBLIC)).order_by(Item.id)):
+        r = large_item.classify((it.length_cm, it.width_cm, it.height_cm),
+                                s.max_dimension_threshold_cm if s else None, s.volume_threshold_cm3 if s else None)
+        counts[r["status"] if r["status"] in counts else "unknown"] += 1
+        if r["status"] == "large" and len(examples) < 8:
+            examples.append({"id": it.id, "title": it.title, "dims": [it.length_cm, it.width_cm, it.height_cm],
+                             "rules": [x["rule"] for x in r["reasons"]]})
+    return {"counts": counts, "large_examples": examples}
+
+
+@router.get("/cart-rental")
+def get_cart_rental(user: User = Depends(admin_only), db: Session = Depends(get_db)):
+    s = large_item.get_settings(db)
+    return {"settings": large_item.settings_out(s), "preview": _cart_preview(db, s)}
+
+
+@router.put("/cart-rental")
+def put_cart_rental(body: CartRentalBody, user: User = Depends(admin_only), db: Session = Depends(get_db)):
+    if body.enabled and not body.max_dimension_threshold_cm and not body.volume_threshold_cm3:
+        raise HTTPException(400, "啟用提醒時，請至少設定一個門檻（單邊尺寸或體積）")
+    s = large_item.get_settings(db)
+    if not s:
+        s = CartRentalSettings(id=1)
+        db.add(s)
+    for k, v in body.model_dump().items():
+        setattr(s, k, v.strip() if isinstance(v, str) else v)
+    s.updated_by = user.id
+    s.updated_at = utcnow()
+    sm.log(db, user, "cart_rental_update",
+           detail=f"enabled={s.enabled}, max_dim={s.max_dimension_threshold_cm}, volume={s.volume_threshold_cm3}")
+    db.commit()
+    return {"settings": large_item.settings_out(s), "preview": _cart_preview(db, s)}
 
 
 @router.get("/stats")

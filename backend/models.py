@@ -92,6 +92,28 @@ class SystemSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
+class CartRentalSettings(Base):
+    """大型商品推車租借提醒設定（只有一筆，id = 1），由 Admin Dashboard 修改。
+    門檻留空＝不使用該條件；租借地點留空＝前台只顯示「尚未設定」，不顯示虛構資訊。"""
+    __tablename__ = "cart_rental_settings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    max_dimension_threshold_cm: Mapped[Optional[float]] = mapped_column(Float)   # 任一邊 > 此值 → 大型商品
+    volume_threshold_cm3: Mapped[Optional[float]] = mapped_column(Float)         # 長×寬×高 > 此值 → 大型商品
+    rental_location_name: Mapped[str] = mapped_column(String(100), default="")
+    rental_location_address: Mapped[str] = mapped_column(String(200), default="")
+    rental_method: Mapped[str] = mapped_column(Text, default="")
+    opening_hours: Mapped[str] = mapped_column(String(200), default="")
+    rental_notes: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+    updated_by: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"))
+
+    __table_args__ = (
+        CheckConstraint("max_dimension_threshold_cm IS NULL OR max_dimension_threshold_cm > 0", name="ck_cart_max_dim"),
+        CheckConstraint("volume_threshold_cm3 IS NULL OR volume_threshold_cm3 > 0", name="ck_cart_volume"),
+    )
+
+
 class Category(Base):
     __tablename__ = "categories"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -142,9 +164,16 @@ class Item(Base):
     accessories: Mapped[Optional[str]] = mapped_column(String(10))     # full / partial / none
     function_status: Mapped[Optional[str]] = mapped_column(String(20)) # normal / partial / not_tested（賣家申報）
     defects_note: Mapped[str] = mapped_column(Text, default="")
+    # 正式公開的描述（Marketplace、搜尋、審核都看這一欄）＝ 賣家選擇並確認的那一則：
+    # description_type = general → general_description；marketing → marketing_description
     description: Mapped[str] = mapped_column(Text, default="")
-    description_source: Mapped[Optional[str]] = mapped_column(String(30))  # template / claude / manual
+    description_source: Mapped[Optional[str]] = mapped_column(String(30))  # 一般描述的來源：template / claude / manual
     description_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+    general_description: Mapped[str] = mapped_column(Text, default="", server_default="")      # AI／範本一般描述（客觀）
+    marketing_description: Mapped[str] = mapped_column(Text, default="", server_default="")    # AI 行銷口吻描述（選用）
+    marketing_description_source: Mapped[Optional[str]] = mapped_column(String(30))  # template-marketing / claude-… / manual
+    marketing_description_updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    description_type: Mapped[str] = mapped_column(String(10), default="general", server_default="general")
 
     # Staff 品管結果
     grade: Mapped[Optional[str]] = mapped_column(String(2))  # A / B / C
@@ -170,6 +199,7 @@ class Item(Base):
         CheckConstraint("(length_cm IS NULL OR length_cm > 0) AND (width_cm IS NULL OR width_cm > 0) "
                         "AND (height_cm IS NULL OR height_cm > 0)", name="ck_item_dims_positive"),
         CheckConstraint("seller_condition IS NULL OR seller_condition BETWEEN 1 AND 5", name="ck_item_seller_condition"),
+        CheckConstraint("description_type IN ('general','marketing')", name="ck_item_description_type"),
         # 尺寸測量：方式只能二選一；長寬高必須同時存在或同時為空，且只有三邊齊全才算完成
         CheckConstraint("measurement_method IS NULL OR measurement_method IN ('manual','mobile_ar','mobile_photo')",
                         name="ck_item_measurement_method"),

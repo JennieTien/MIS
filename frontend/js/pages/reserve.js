@@ -1,5 +1,5 @@
 import { get, post } from "../api.js";
-import { GRADE_LABEL, FUNC_LABEL, confirmDialog, dims, esc, icon, locationText, price, run, slotPicker, thumb } from "../ui.js";
+import { GRADE_LABEL, FUNC_LABEL, cartReminderHTML, confirmDialog, dims, esc, icon, locationText, price, run, slotPicker, thumb } from "../ui.js";
 
 const OK = ["listed", "stored", "available"];  // 可預訂的商品狀態（與後端 ItemStatus.RESERVABLE 一致）
 
@@ -20,6 +20,7 @@ export async function render(view, { id }) {
       <dl class="kv"><dt>尺寸</dt><dd>${dims(it.dims)}</dd><dt>外觀</dt><dd>${esc(GRADE_LABEL[it.grade] || "—")}</dd>
         ${it.function_test !== "not_applicable" ? `<dt>功能</dt><dd>${esc(FUNC_LABEL[it.function_test])}</dd>` : ""}
         <dt>位置</dt><dd>${esc(locationText(it.location))}</dd></dl></div></div>
+    ${it.cart_reminder?.show ? `<div style="margin-top:14px" id="cart-rem">${cartReminderHTML(it.cart_reminder)}</div>` : ""}
     <div class="card" style="margin-top:14px">
       <div class="card-title">預訂須知</div>
       <ul class="small" style="margin:0;padding-left:18px">

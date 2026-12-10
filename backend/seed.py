@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 from .database import Base, engine, SessionLocal
-from .models import (ITEM_STATUS_CHECK, CheckinToken, Category, DropoffAppointment, Inspection, Item, ItemStatus as S,
+from .models import (ITEM_STATUS_CHECK, CartRentalSettings, CheckinToken, Category, DropoffAppointment, Inspection, Item, ItemStatus as S,
                      OpenDaySlot, ProductReview, StorageSlot, User, WarehouseCheckinRecord, WarehouseInventory, utcnow)
 from .settings_store import get_setting, set_setting
 
@@ -232,6 +232,7 @@ def migrate(db: Session) -> None:
     token_cols = {c["name"] for c in inspect(db.connection()).get_columns("checkin_tokens")}
     if "review_id" not in token_cols:
         db.execute(text("ALTER TABLE checkin_tokens ADD COLUMN review_id INTEGER REFERENCES product_reviews(id)"))
+    _migrate_description_columns(db)
     # 修正改名時留下的重複字樣（只有仍是舊預設值時才改，不覆蓋 Admin 自訂的名稱）
     if get_setting(db, "open_day_name") in ("NCCU NCCU Dorm Market Open Day", "NCCU 宿續 Open Day"):
         set_setting(db, "open_day_name", DEFAULT_SETTINGS["open_day_name"])
@@ -240,6 +241,27 @@ def migrate(db: Session) -> None:
     if staff and staff.name in ("NCCU Dorm Market工作人員", "NCCU Dorm Exchange 工作人員"):
         staff.name = "NCCU Dorm Market 工作人員"
     db.flush()
+
+
+def _migrate_description_columns(db: Session) -> None:
+    """AI 行銷描述：一般描述／行銷描述分開儲存，description 仍是正式公開的那一則。"""
+    cols = {c["name"] for c in inspect(db.connection()).get_columns("items")}
+    for col, ddl in (("general_description", "TEXT NOT NULL DEFAULT ''"),
+                     ("marketing_description", "TEXT NOT NULL DEFAULT ''"),
+                     ("marketing_description_source", "VARCHAR(30)"),
+                     ("marketing_description_updated_at", "TIMESTAMP"),
+                     ("description_type", "VARCHAR(10) NOT NULL DEFAULT 'general' "
+                                          "CONSTRAINT ck_item_description_type CHECK (description_type IN ('general','marketing'))")):
+        if col not in cols:
+            db.execute(text(f"ALTER TABLE items ADD COLUMN {col} {ddl}"))
+    # 舊資料的描述就是一般描述（只補空白的，不覆蓋賣家之後寫的內容）
+    db.execute(text("UPDATE items SET general_description = description "
+                    "WHERE general_description = '' AND description <> '' AND description_type = 'general'"))
+
+
+# 大型商品門檻的初始值（只在資料表還沒有設定時寫入一次，之後由 Admin 修改）。
+# 租借地點、方式、時間一律留空：管理員未設定前，前台只會顯示「尚未設定」。
+DEFAULT_CART_RENTAL = {"enabled": True, "max_dimension_threshold_cm": 80.0, "volume_threshold_cm3": 120000.0}
 
 
 def init_db(seed_demo: bool | None = None) -> None:
@@ -273,6 +295,8 @@ def seed_base(db: Session) -> None:
         for d in (date(2027, 9, 4), date(2027, 9, 5)):
             for start, end in (("10:00", "12:00"), ("13:00", "15:00"), ("15:00", "17:00")):
                 db.add(OpenDaySlot(date=d, start_time=start, end_time=end, capacity=40, location="自強十舍地下室交誼廳"))
+    if not db.get(CartRentalSettings, 1):
+        db.add(CartRentalSettings(id=1, **DEFAULT_CART_RENTAL))
     db.flush()
 
 
@@ -310,7 +334,7 @@ def seed_demo_data(db: Session) -> None:
                   ("not_tested" if ftest == "not_tested" else "not_applicable"), length_cm=dims[0], width_cm=dims[1], height_cm=dims[2], dims_source="staff",
                   measurement_method="manual", measurement_status="completed",
                   seller_condition=cond, grade=grade, function_test=ftest, description=desc,
-                  description_source="template", description_confirmed=True, storage_slot_id=slot.id, stored_at=utcnow())
+                  general_description=desc, description_source="template", description_confirmed=True, storage_slot_id=slot.id, stored_at=utcnow())
         db.add(it)
         db.flush()
         db.add(Inspection(item_id=it.id, staff_id=staff.id, length_cm=dims[0], width_cm=dims[1], height_cm=dims[2],
@@ -321,6 +345,7 @@ def seed_demo_data(db: Session) -> None:
                    status=S.PENDING_REVIEW, function_status="normal", length_cm=15, width_cm=15, height_cm=40,
                    dims_source="manual", measurement_method="manual", measurement_status="completed", seller_condition=4, usage_period="1to2", has_manual=False, accessories="full",
                    description="使用約 1–2 年，三段亮度皆正常，燈罩有輕微刮痕。", description_source="manual",
+                   general_description="使用約 1–2 年，三段亮度皆正常，燈罩有輕微刮痕。",
                    description_confirmed=True)
     db.add(pending)
     db.flush()

@@ -328,54 +328,119 @@ export async function render(view, { id, query }) {
   }
 
   // ---------- Step 4：描述與確認 ----------
+  // 左：AI 一般描述（原有功能）；右：AI 行銷口吻描述（選用）。賣家選擇公開哪一則，確認後才是正式內容。
   function step4() {
-    const label = (p) => p === "template" ? "Demo・範本組合（非 AI）：依您的問答自動組合，可直接修改"
+    // 範本模式只寫「系統自動生成」（不標示 Demo，也不宣稱是 AI）；真的串接 AI 時才標示 AI
+    const isAI = (p) => !!p && !["template", "template-marketing", "manual"].includes(p);
+    const label = (p) => p === "template" ? "系統依您填寫的資料自動生成的草稿，可直接修改"
       : p === "manual" ? "手動撰寫" : p ? `AI 生成草稿（${p}），只使用您提供的資訊；請確認內容正確，可直接修改` : "";
+    const mLabel = (p) => p === "template-marketing" ? "系統依商品類別與實際尺寸自動生成的草稿，可直接修改"
+      : p === "manual" ? "已手動修改" : p ? `AI 生成草稿（${p}），只使用您提供的資訊；請確認沒有誇大或不實內容` : "尚未生成";
+    let type = item.description_type === "marketing" && item.marketing_description ? "marketing" : "general";
+    let gSrc = item.description_source;
+    let mSrc = item.marketing_description_source;
+    const sparkBtn = icon("spark").replace("<svg", '<svg style="width:15px;height:15px"');
     view.innerHTML = shell(`
       <div class="lrow" style="box-shadow:none;border:1px solid var(--line)">
         <div class="pic">${item.photos?.[0] ? `<img src="${esc(item.photos.find((p) => p.kind === "photo")?.url || "")}" alt="">` : icon("box")}</div>
         <div class="grow"><div class="ttl">${esc(item.title)}</div><div class="sub">${price(item)}・${esc(item.category?.name || "")}</div>
           <div class="tiny muted">${item.dims.length ? `${item.dims.length}×${item.dims.width}×${item.dims.height} cm` : "尚未填寫尺寸"}</div></div>
       </div>
-      <div class="field">
-        <div class="row between"><label for="desc" style="margin:0">商品說明欄</label>
-          <button type="button" class="btn soft sm" id="gen">${icon("spark").replace("<svg", '<svg style="width:15px;height:15px"')} 生成描述</button></div>
-        <textarea id="desc" class="textarea" maxlength="300" style="margin-top:8px" placeholder="Please describe the item's condition, purchase date, any defects, and more...">${esc(item.description)}</textarea>
-        <div class="row between"><span class="tiny muted" id="src">${esc(label(copyInfo?.provider))}</span><span class="counter" id="cnt">${item.description.length}/300</span></div>
+      <div>
+        <div class="label">商品說明欄<span class="tiny muted">・選擇要公開在 Marketplace 的描述</span></div>
+        <div class="desc-pair" role="radiogroup" aria-label="選擇公開的商品描述">
+          <section class="desc-card general" data-type="general">
+            <label class="desc-pick"><input type="radio" name="dtype" value="general" ${type === "general" ? "checked" : ""}>
+              <span><strong>使用一般描述</strong><span class="en">Use General Description</span></span></label>
+            <div class="desc-head"><span class="badge info">${isAI(gSrc) ? "AI " : ""}General Description</span>
+              <button type="button" class="btn soft sm" id="gen">${sparkBtn} 生成描述</button></div>
+            <p class="tiny muted desc-hint">客觀介紹商品名稱、用途、狀況與規格資訊。</p>
+            <textarea id="desc" class="textarea" maxlength="300" aria-label="一般描述" placeholder="Please describe the item's condition, purchase date, any defects, and more...">${esc(item.general_description || "")}</textarea>
+            <div class="row between"><span class="tiny muted" id="src">${esc(label(gSrc))}</span><span class="counter" id="cnt">${(item.general_description || "").length}/300</span></div>
+          </section>
+          <section class="desc-card marketing" data-type="marketing">
+            <label class="desc-pick"><input type="radio" name="dtype" value="marketing" ${type === "marketing" ? "checked" : ""}>
+              <span><strong>使用行銷描述</strong><span class="en">Use Marketing Description</span></span></label>
+            <div class="desc-head"><span class="badge ok">${isAI(mSrc) ? "AI " : ""}Marketing Description</span>
+              <button type="button" class="btn soft sm" id="gen-m">${sparkBtn} ${item.marketing_description ? "重新生成" : "生成行銷描述"}</button></div>
+            <p class="tiny muted desc-hint">選用：以親切的口吻介紹宿舍使用情境與擺放建議，不會加入您沒提供的功能或規格。</p>
+            <textarea id="desc-m" class="textarea" maxlength="500" aria-label="行銷描述" placeholder="按「生成行銷描述」產生草稿，或自行輸入">${esc(item.marketing_description || "")}</textarea>
+            <div class="row between"><span class="tiny muted" id="src-m">${esc(mLabel(mSrc))}${item.marketing_description_updated_at ? `・${fmtDateTime(item.marketing_description_updated_at)}` : ""}</span><span class="counter" id="cnt-m">${(item.marketing_description || "").length}/500</span></div>
+          </section>
+        </div>
+        <p class="tiny muted" style="margin:6px 0 0" id="pub-note"></p>
       </div>
       <label class="row small" style="align-items:flex-start"><input type="checkbox" id="ok" style="margin-top:4px">
-        <span>我已確認以上描述與商品實際狀況相符，沒有誇大或遺漏重要瑕疵。按下 Submit for Review 後，商品會交由審核人員人工審核；審核通過後才會公開在 Marketplace，並產生專屬的入庫 QR Code。</span></label>
+        <span>我已確認選擇公開的描述與商品實際狀況相符，沒有誇大或遺漏重要瑕疵。按下 Submit for Review 後，商品會交由審核人員人工審核；審核通過後才會公開在 Marketplace，並產生專屬的入庫 QR Code。</span></label>
       <div class="field"><label for="note">給審核員的補充說明（選填）</label>
         <textarea id="note" class="textarea" maxlength="500" style="min-height:60px" placeholder="例如：已補上背面照片、尺寸已重新測量"></textarea></div>
     `, item.status === "revision_requested" ? "重新送出審核 Resubmit" : "Submit for Review 送出審核");
+    view.className = "view medium";
     bindCommon();
     const $ = (s) => view.querySelector(s);
+    const paintType = () => {
+      view.querySelectorAll(".desc-card").forEach((c) => c.classList.toggle("on", c.dataset.type === type));
+      view.querySelectorAll('input[name="dtype"]').forEach((r) => { r.checked = r.value === type; });
+      $("#pub-note").textContent = type === "marketing"
+        ? "Marketplace 將公開「行銷描述」。一般描述仍會保留，可隨時改回。"
+        : "Marketplace 將公開「一般描述」。行銷描述為選用，不選擇就不會公開。";
+    };
+    paintType();
     $("#desc").addEventListener("input", () => {
       $("#cnt").textContent = `${$("#desc").value.length}/300`;
-      if (copyInfo?.provider && copyInfo.provider !== "manual") { copyInfo = { provider: "manual" }; $("#src").textContent = "已手動修改（生成內容僅為草稿）"; }
+      if (gSrc && gSrc !== "manual") { gSrc = "manual"; $("#src").textContent = "已手動修改（生成內容僅為草稿）"; }
+    });
+    $("#desc-m").addEventListener("input", () => {
+      $("#cnt-m").textContent = `${$("#desc-m").value.length}/500`;
+      if (mSrc !== "manual") { mSrc = "manual"; $("#src-m").textContent = mLabel("manual"); }
     });
     const gen = async () => {
       const r = await post(`/api/seller/items/${item.id}/ai/describe`);
       item = r.item;
-      copyInfo = r;
+      gSrc = r.provider;
       $("#desc").value = r.text;
       $("#cnt").textContent = `${r.text.length}/300`;
       $("#src").textContent = label(r.provider);
     };
+    const genM = async () => {
+      // 先存下賣家目前寫的一般描述：手動撰寫的內容也會作為行銷描述的素材
+      // （空白或未變更時不送出，避免一般描述還在生成中時被空值覆蓋）
+      const gv = $("#desc").value.trim();
+      if (gv && gv !== item.general_description) await save({ general_description: gv });
+      const r = await post(`/api/seller/items/${item.id}/ai/marketing`);
+      item = r.item;
+      mSrc = r.provider;
+      $("#desc-m").value = r.text;
+      $("#cnt-m").textContent = `${r.text.length}/500`;
+      $("#src-m").textContent = `${mLabel(r.provider)}・${fmtDateTime(item.marketing_description_updated_at)}`;
+      $("#gen-m").innerHTML = `${sparkBtn} 重新生成`;
+    };
     $("#gen").addEventListener("click", (e) => run(e.currentTarget, gen));
-    if (!item.description) run($("#gen"), gen);
+    $("#gen-m").addEventListener("click", (e) => run(e.currentTarget, async () => {
+      if ($("#desc-m").value.trim() && mSrc === "manual"
+        && !(await confirmDialog("重新生成行銷描述？", "您手動修改過的行銷描述會被新的草稿取代。", "重新生成"))) return;
+      await genM();
+    }));
+    view.querySelectorAll('input[name="dtype"]').forEach((r) => r.addEventListener("change", () => run($("#gen-m"), async () => {
+      type = r.value;
+      paintType();
+      if (type === "marketing" && !$("#desc-m").value.trim()) await genM();  // 選了行銷描述但還沒有內容：自動產生草稿
+    })));
+    if (!item.general_description) run($("#gen"), gen);
     $("#next").addEventListener("click", (e) => run(e.currentTarget, async () => {
-      const text = $("#desc").value.trim();
-      if (!text) throw new Error("請輸入或生成商品描述");
+      const general = $("#desc").value.trim();
+      const marketing = $("#desc-m").value.trim();
+      if (!general) throw new Error("請輸入或生成一般描述");
+      if (type === "marketing" && !marketing) throw new Error("請生成或輸入行銷描述，或改選「使用一般描述」");
       if (!$("#ok").checked) throw new Error("請勾選確認描述內容");
-      await save({ description: text, description_confirmed: true });
+      await save({ general_description: general, marketing_description: marketing, description_type: type, description_confirmed: true });
       await post(`/api/seller/items/${item.id}/submit`, { note: $("#note").value.trim() });
       toast("已送出審核");
       navigate(`listing/${item.id}?new=1`);
     }));
   }
 
-  function draw() { [step1, step2, step3, step4][step](); }
+  function draw() { view.className = "view narrow"; [step1, step2, step3, step4][step](); }
   draw();
 }
 

@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from .auth import has_role
 from .models import AIAnalysis, Inspection, Item, OpenDaySlot, Reservation, ResStatus, StorageSlot, User
-from .services import payments, qr
+from .services import large_item, payments, qr
 from .settings_store import get_setting
 from .state_machine import STATUS_LABELS, STOCK_LABELS, stock_state
 
@@ -75,10 +75,18 @@ def item_out(db: Session, item: Item, viewer: User | None = None, detail: bool =
         d.update({
             "brand": item.brand, "model_number": item.model_number,
             "photos": photos, "description": item.description, "description_source": item.description_source,
-            "description_confirmed": item.description_confirmed,
+            "description_confirmed": item.description_confirmed, "description_type": item.description_type,
             "usage_period": item.usage_period, "has_manual": item.has_manual, "accessories": item.accessories,
             "function_status": item.function_status, "defects_note": item.defects_note,
         })
+        if viewer and (viewer.id == item.seller_id or has_role(viewer, "staff")):
+            # 兩則草稿只給賣家本人與工作人員；買家只看得到賣家最後確認公開的 description
+            d.update({"general_description": item.general_description,
+                      "marketing_description": item.marketing_description,
+                      "marketing_description_source": item.marketing_description_source,
+                      "marketing_description_updated_at": dt(item.marketing_description_updated_at)})
+        # 大型商品推車提醒：依目前尺寸與 Admin 最新設定即時計算，不存進商品資料
+        d["cart_reminder"] = large_item.evaluate(item, large_item.get_settings(db))
         ins = db.scalar(select(Inspection).where(Inspection.item_id == item.id).order_by(Inspection.id.desc()))
         if ins and (full or ins.result == "pass"):
             d["inspection"] = inspection_out(ins, include_notes=bool(viewer and (viewer.id == item.seller_id or has_role(viewer, "staff"))))

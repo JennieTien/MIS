@@ -1,6 +1,6 @@
 import { get, session } from "../api.js";
 import { hasRole, navigate } from "../app.js";
-import { ACCESSORIES, CAT_ICON, dimsList, dimsSourceText, FUNC_LABEL, FUNC_STATUS, GRADE_LABEL, USAGE, dims, esc, funcBadge, gradeBadge,
+import { ACCESSORIES, CAT_ICON, cartReminderHTML, dimsList, dimsSourceText, FUNC_LABEL, FUNC_STATUS, GRADE_LABEL, USAGE, dims, esc, funcBadge, gradeBadge,
   icon, locationText, price, stars, statusBadge, stockBadge } from "../ui.js";
 
 export async function render(view, { id }) {
@@ -40,6 +40,7 @@ export async function render(view, { id }) {
           <tr><th>存放位置</th><td>${icon("pin", "")
             .replace("<svg", '<svg style="width:15px;height:15px;vertical-align:-2px"')} ${esc(locationText(it.location))}</td></tr>
         </table>
+        ${cartReminderHTML(it.cart_reminder)}
         ${["not_received", "arrived", "stored_pending_qc"].includes(it.stock_state) ? `<div class="notice warn small">此商品已通過上架審核，但${it.stock_state === "stored_pending_qc" ? "仍在等待工作人員品管" : "賣家尚未送到倉庫"}。可以先預訂；商品入庫並通過品管後才能取貨，若品管未通過，預訂會自動取消並退款。</div>` : ""}
         <div class="card flat" style="background:var(--surface)">
           <div class="row">${icon("info").replace("<svg", '<svg style="width:20px;height:20px;flex:none;color:var(--primary)"')}

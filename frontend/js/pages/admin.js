@@ -2,7 +2,7 @@ import { del, get, patch, post, put, api } from "../api.js";
 import { ITEM_STATUS_LABEL, RES_LABEL, confirmDialog, esc, fmtDate, fmtDateTime, icon, modal, price, resBadge, run, slotText,
   statusBadge, toast } from "../ui.js";
 
-const TABS = [["overview", "總覽"], ["dates", "日期與規則"], ["openday", "Open Day"], ["warehouse", "入庫報到・閘門"], ["slots", "地下室儲位"],
+const TABS = [["overview", "總覽"], ["dates", "日期與規則"], ["openday", "Open Day"], ["warehouse", "入庫報到・閘門"], ["slots", "地下室儲位"], ["cart", "推車租借"],
   ["cats", "商品分類"], ["items", "商品"], ["orders", "訂單"], ["users", "使用者權限"], ["insp", "品管紀錄"], ["notify", "系統通知"],
   ["pay", "模擬交易紀錄"], ["audit", "稽核紀錄"]];
 
@@ -60,7 +60,7 @@ const PANELS = {
     card.innerHTML = `<div class="row between"><div class="card-title">AI 服務狀態</div>
         ${ai.provider === "claude" ? '<button class="btn ghost sm" id="ai-verify">測試連線</button>' : ""}</div>
       <div class="notice ${ai.provider === "demo" ? "demo" : ""} small">${esc(ai.summary)}</div>
-      ${table(["功能", "目前來源"], [["商品辨識", ai.features.recognition], ["外觀評級", ai.features.condition], ["描述生成", ai.features.description],
+      ${table(["功能", "目前來源"], [["商品辨識", ai.features.recognition], ["外觀評級", ai.features.condition], ["描述生成", ai.features.description], ["行銷描述", ai.features.marketing],
         ["建議價", ai.features.pricing], ["AR 測量", ai.features.ar]].map(([l, k]) => `<tr><td>${l}</td><td>${esc(F[k] || k)}</td></tr>`))}
       <p class="tiny muted" style="margin:0">SDK：${ai.sdk_installed ? "已安裝" : "未安裝"}・最近一次真實 AI 結果：${ai.last_real_ai_result ? fmtDateTime(ai.last_real_ai_result) : "尚無"}。
         啟用方式：伺服器設定 <code>DX_AI_PROVIDER=claude</code> 與 <code>ANTHROPIC_API_KEY</code> 後重新啟動（API 依用量計費）。</p>
@@ -117,6 +117,49 @@ const PANELS = {
         reminders_enabled: g("reminders_enabled").checked, reminder_days_before: +g("reminder_days_before").value,
       });
       toast("設定已儲存");
+      reload();
+    }));
+  },
+
+  // 大型商品推車租借提醒：門檻與租借資訊都存在資料庫，前台每次即時套用最新設定
+  async cart(p, reload) {
+    const { settings: v, preview } = await get("/api/admin/cart-rental");
+    const num = (x) => (x == null ? "" : x);
+    const RULE = { max_dimension: "單邊尺寸", volume: "體積" };
+    p.innerHTML = `<div class="card stack">
+      <div class="card-title">Cart Rental Settings・大型商品推車租借提醒</div>
+      <label class="row small"><input type="checkbox" id="c-enabled" ${v.enabled ? "checked" : ""}> 啟用大型商品提醒（商品詳細頁與預訂確認頁）</label>
+      <div class="form-grid two">
+        <div class="field"><label for="c-max">單邊尺寸門檻（cm）</label><input class="input" type="number" min="1" max="1000" step="0.1" id="c-max" value="${num(v.max_dimension_threshold_cm)}" placeholder="留空＝不使用此條件">
+          <div class="tiny muted">長、寬、高任一邊「超過」此值即為大型商品</div></div>
+        <div class="field"><label for="c-vol">商品體積門檻（cm³）</label><input class="input" type="number" min="1" step="1" id="c-vol" value="${num(v.volume_threshold_cm3)}" placeholder="留空＝不使用此條件">
+          <div class="tiny muted">長 × 寬 × 高「超過」此值即為大型商品（例：120000 cm³ ≈ 120 公升）</div></div>
+      </div>
+      <div class="form-grid two">
+        <div class="field"><label for="c-name">推車租借地點名稱</label><input class="input" id="c-name" maxlength="100" value="${esc(v.rental_location_name)}"></div>
+        <div class="field"><label for="c-addr">地點詳細位置</label><input class="input" id="c-addr" maxlength="200" value="${esc(v.rental_location_address)}"></div>
+        <div class="field"><label for="c-hours">開放時間（選填）</label><input class="input" id="c-hours" maxlength="200" value="${esc(v.opening_hours)}"></div>
+      </div>
+      <div class="field"><label for="c-method">租借方式</label><textarea class="textarea" id="c-method" maxlength="1000" style="min-height:70px">${esc(v.rental_method)}</textarea></div>
+      <div class="field"><label for="c-notes">租借注意事項（選填）</label><textarea class="textarea" id="c-notes" maxlength="1000" style="min-height:70px">${esc(v.rental_notes)}</textarea></div>
+      <p class="tiny muted" style="margin:0">未填「推車租借地點名稱」時，買家只會看到「推車租借資訊尚未設定」，不會顯示其他租借資訊。缺少長寬高的商品不會被判定為大型或小型。
+        ${v.updated_at ? `最後更新：${fmtDateTime(v.updated_at)}` : ""}</p>
+      <button class="btn" id="c-save">儲存設定</button></div>
+    <div class="card stack" style="margin-top:14px"><div class="card-title">依目前設定的判斷結果（公開中的商品）</div>
+      <div class="stat-grid">${[["大型商品", preview.counts.large], ["一般尺寸", preview.counts.not_large], ["尺寸資料不足・不判斷", preview.counts.unknown]]
+        .map(([l, n]) => `<div class="stat"><div class="n">${n}</div><div class="l">${l}</div></div>`).join("")}</div>
+      ${table(["商品", "長×寬×高（cm）", "符合條件"], preview.large_examples.map((x) =>
+        `<tr><td><a href="#/item/${x.id}">${esc(x.title)}</a></td><td>${x.dims.join("×")}</td><td>${x.rules.map((r) => RULE[r] || r).join("、")}</td></tr>`))}
+    </div>`;
+    const g = (id) => p.querySelector("#" + id);
+    const optNum = (id) => (g(id).value.trim() === "" ? null : Number(g(id).value));
+    g("c-save").addEventListener("click", (e) => run(e.currentTarget, async () => {
+      await put("/api/admin/cart-rental", {
+        enabled: g("c-enabled").checked, max_dimension_threshold_cm: optNum("c-max"), volume_threshold_cm3: optNum("c-vol"),
+        rental_location_name: g("c-name").value, rental_location_address: g("c-addr").value, rental_method: g("c-method").value,
+        opening_hours: g("c-hours").value, rental_notes: g("c-notes").value,
+      });
+      toast("推車租借設定已儲存，所有商品立即套用");
       reload();
     }));
   },

@@ -133,6 +133,24 @@ CREATE TABLE auth_tokens (
 
 CREATE UNIQUE INDEX ix_auth_tokens_token_hash ON auth_tokens (token_hash);
 
+CREATE TABLE cart_rental_settings (
+	id SERIAL NOT NULL, 
+	enabled BOOLEAN NOT NULL, 
+	max_dimension_threshold_cm FLOAT, 
+	volume_threshold_cm3 FLOAT, 
+	rental_location_name VARCHAR(100) NOT NULL, 
+	rental_location_address VARCHAR(200) NOT NULL, 
+	rental_method TEXT NOT NULL, 
+	opening_hours VARCHAR(200) NOT NULL, 
+	rental_notes TEXT NOT NULL, 
+	updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL, 
+	updated_by INTEGER, 
+	PRIMARY KEY (id), 
+	CONSTRAINT ck_cart_max_dim CHECK (max_dimension_threshold_cm IS NULL OR max_dimension_threshold_cm > 0), 
+	CONSTRAINT ck_cart_volume CHECK (volume_threshold_cm3 IS NULL OR volume_threshold_cm3 > 0), 
+	FOREIGN KEY(updated_by) REFERENCES users (id)
+);
+
 CREATE TABLE items (
 	id SERIAL NOT NULL, 
 	seller_id INTEGER NOT NULL, 
@@ -159,6 +177,11 @@ CREATE TABLE items (
 	description TEXT NOT NULL, 
 	description_source VARCHAR(30), 
 	description_confirmed BOOLEAN NOT NULL, 
+	general_description TEXT DEFAULT '' NOT NULL, 
+	marketing_description TEXT DEFAULT '' NOT NULL, 
+	marketing_description_source VARCHAR(30), 
+	marketing_description_updated_at TIMESTAMP WITHOUT TIME ZONE, 
+	description_type VARCHAR(10) DEFAULT 'general' NOT NULL, 
 	grade VARCHAR(2), 
 	function_test VARCHAR(20) NOT NULL, 
 	storage_slot_id INTEGER, 
@@ -173,6 +196,7 @@ CREATE TABLE items (
 	CONSTRAINT ck_item_status CHECK (status IN ('draft','pending_review','revision_requested','review_rejected','listed','stored','available','reserved','sold','picked_up','rejected','donation','cancelled')), 
 	CONSTRAINT ck_item_dims_positive CHECK ((length_cm IS NULL OR length_cm > 0) AND (width_cm IS NULL OR width_cm > 0) AND (height_cm IS NULL OR height_cm > 0)), 
 	CONSTRAINT ck_item_seller_condition CHECK (seller_condition IS NULL OR seller_condition BETWEEN 1 AND 5), 
+	CONSTRAINT ck_item_description_type CHECK (description_type IN ('general','marketing')), 
 	CONSTRAINT ck_item_measurement_method CHECK (measurement_method IS NULL OR measurement_method IN ('manual','mobile_ar','mobile_photo')), 
 	CONSTRAINT ck_item_measurement_status CHECK (measurement_status IN ('not_measured','completed','failed')), 
 	CONSTRAINT ck_item_measurement_dims CHECK ((measurement_status = 'completed') = (length_cm IS NOT NULL AND width_cm IS NOT NULL AND height_cm IS NOT NULL)), 

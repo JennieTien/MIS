@@ -262,3 +262,18 @@ export function payBadge(payment) {
     : payment.state === "refunded" ? "已模擬退款" : "尚未付款";
   return `<span class="badge ${tone}">${text}</span>${payment.state === "free" ? "" : ' <span class="badge demo">模擬交易</span>'}`;
 }
+
+// 大型商品推車租借提醒：判斷由後端依 Admin 最新設定即時計算（cr = item.cart_reminder）。
+// 只顯示管理員設定的租借資訊；沒有設定地點時顯示「尚未設定」，不補任何內容。
+export function cartReminderHTML(cr) {
+  if (!cr?.show) return "";
+  const r = cr.rental;
+  const row = (label, v) => (v ? `<dt>${label}</dt><dd>${esc(v).replace(/\n/g, "<br>")}</dd>` : "");
+  return `<section class="cart-reminder" role="note" aria-labelledby="cart-rem-title">
+    <div class="cart-reminder-head">${icon("cart")}<div><strong id="cart-rem-title">Large Item - Cart Rental Reminder</strong>
+      <div class="tiny">大型商品・推車租借提醒</div></div></div>
+    ${r ? `<p class="small">此商品尺寸較大，建議使用推車協助搬運。你可以前往以下地點租借推車。</p>
+      <dl class="kv cart-reminder-info">${row("租借地點", r.rental_location_name)}${row("詳細位置", r.rental_location_address)}${row("租借方式", r.rental_method)}${row("開放時間", r.opening_hours)}${row("注意事項", r.rental_notes)}</dl>`
+      : `<p class="small">此商品尺寸較大，建議事先準備搬運工具。推車租借資訊尚未設定。</p>`}
+  </section>`;
+}

@@ -19,7 +19,7 @@ from ..models import AIAnalysis, Category, Inspection, Item, ItemPhoto, ItemStat
 from ..serializers import dt, inspection_out, item_out
 from ..services import checkin
 from ..services import review as review_svc
-from ..services.ai_copywriter import get_copywriter
+from ..services.ai_copywriter import get_copywriter, get_marketing_copywriter
 from ..services import photo_measure, pricing
 from ..services.ai_vision import get_vision_provider
 from ..settings_store import get_setting
@@ -64,8 +64,23 @@ class ItemUpdate(BaseModel):
     accessories: Optional[Literal["full", "partial", "none"]] = None
     function_status: Optional[Literal["normal", "partial", "not_tested", "not_applicable"]] = None
     defects_note: Optional[str] = Field(default=None, max_length=300)
-    description: Optional[str] = Field(default=None, max_length=1000)
+    description: Optional[str] = Field(default=None, max_length=1000)   # 舊版相容：等同 general_description
+    general_description: Optional[str] = Field(default=None, max_length=1000)
+    marketing_description: Optional[str] = Field(default=None, max_length=1000)
+    description_type: Optional[Literal["general", "marketing"]] = None   # 賣家選擇公開哪一則
     description_confirmed: Optional[bool] = None
+
+
+DESC_FIELDS = {"description", "general_description", "marketing_description", "description_type", "description_confirmed"}
+
+
+def sync_public_description(item: Item) -> None:
+    """正式公開的 description ＝ 賣家選擇的那一則（未選行銷描述時一律使用一般描述）。"""
+    if item.description_type == "marketing" and item.marketing_description.strip():
+        item.description = item.marketing_description
+    else:
+        item.description_type = "general"
+        item.description = item.general_description
 
 
 def deadline_passed(db: Session) -> bool:
@@ -104,14 +119,25 @@ def update_item(item_id: int, body: ItemUpdate, user: User = Depends(seller_only
         _set_manual_dims(item, dim_vals)
     if "category_id" in data and data["category_id"] is not None and not db.get(Category, data["category_id"]):
         raise HTTPException(400, "類別不存在")
-    content_fields = set(data) - {"description", "description_confirmed"}
-    old_description = item.description
+    if "description" in data:  # 舊版欄位：寫入一般描述
+        legacy = data.pop("description")
+        data.setdefault("general_description", legacy)
+    if data.get("description_type") == "marketing":
+        m = data.get("marketing_description", item.marketing_description) or ""
+        if not m.strip():
+            raise HTTPException(400, "請先生成或輸入行銷描述，再選擇使用行銷描述")
+    content_fields = set(data) - DESC_FIELDS
+    old_general, old_marketing = item.general_description, item.marketing_description
     for k, v in data.items():
         setattr(item, k, v.strip() if isinstance(v, str) else v)
     if item.listing_type == "donate":
         item.price = 0
-    if "description" in data and (item.description != old_description or not item.description_source):
+    if "general_description" in data and (item.general_description != old_general or not item.description_source):
         item.description_source = "manual"  # 賣家改寫過生成的草稿，就不再標示為 AI／範本產生
+    if "marketing_description" in data and item.marketing_description != old_marketing:
+        item.marketing_description_source = "manual" if item.marketing_description else None
+        item.marketing_description_updated_at = utcnow()
+    sync_public_description(item)
     # 商品資料改了，描述需要重新確認
     if (content_fields or dim_vals) and "description_confirmed" not in data:
         item.description_confirmed = False
@@ -188,17 +214,23 @@ def ai_analyze(item_id: int, user: User = Depends(seller_only), db: Session = De
     return out
 
 
+def copy_facts(item: Item) -> dict:
+    """生成描述時可以使用的賣家資料（只有這些，不加入其他推測）。"""
+    return {"title": item.title, "category": item.category.name if item.category else None,
+            "category_slug": item.category.slug if item.category else None,
+            "brand": item.brand, "model_number": item.model_number,
+            "usage_period": item.usage_period, "seller_condition": item.seller_condition,
+            "defects_note": item.defects_note, "has_manual": item.has_manual, "accessories": item.accessories,
+            "function_status": item.function_status, "is_electric": item.is_electric,
+            "length_cm": item.length_cm, "width_cm": item.width_cm, "height_cm": item.height_cm,
+            "listing_type": item.listing_type}
+
+
 @router.post("/items/{item_id}/ai/describe")
 def ai_describe(item_id: int, user: User = Depends(seller_only), db: Session = Depends(get_db)):
     item = own_item(db, item_id, user)
     require_draft(item)
-    facts = {"title": item.title, "category": item.category.name if item.category else None,
-             "brand": item.brand, "model_number": item.model_number,
-             "usage_period": item.usage_period, "seller_condition": item.seller_condition,
-             "defects_note": item.defects_note, "has_manual": item.has_manual, "accessories": item.accessories,
-             "function_status": item.function_status, "is_electric": item.is_electric,
-             "length_cm": item.length_cm, "width_cm": item.width_cm, "height_cm": item.height_cm,
-             "listing_type": item.listing_type}
+    facts = copy_facts(item)
     writer = get_copywriter()
     try:
         res = writer.write(facts)
@@ -207,9 +239,35 @@ def ai_describe(item_id: int, user: User = Depends(seller_only), db: Session = D
         raise HTTPException(502, f"文案生成暫時無法使用，請手動輸入描述（{type(e).__name__}）")
     db.add(AIAnalysis(item_id=item.id, kind="copy", provider=res.provider, is_demo=res.is_demo,
                       result_json=res.model_dump_json()))
-    item.description = res.text
+    item.general_description = res.text
     item.description_source = res.provider
     item.description_confirmed = False
+    sync_public_description(item)
+    db.commit()
+    return {**res.model_dump(), "item": item_out(db, item, user, detail=True)}
+
+
+@router.post("/items/{item_id}/ai/marketing")
+def ai_marketing(item_id: int, user: User = Depends(seller_only), db: Session = Depends(get_db)):
+    """產生行銷口吻描述草稿（選用）。只更新 marketing_description，不會自動改成公開這一則。"""
+    item = own_item(db, item_id, user)
+    require_draft(item)
+    facts = copy_facts(item)
+    # 賣家自己寫／改過的一般描述也是賣家提供的資料；範本或 AI 產生的就不重複餵入
+    if item.description_source == "manual" and item.general_description.strip():
+        facts["seller_description"] = item.general_description.strip()
+    try:
+        res = get_marketing_copywriter().write(facts)
+    except Exception as e:
+        log.exception("marketing copywriter failed")
+        raise HTTPException(502, f"行銷描述生成暫時無法使用，可改用一般描述或手動輸入（{type(e).__name__}）")
+    db.add(AIAnalysis(item_id=item.id, kind="marketing_copy", provider=res.provider, is_demo=res.is_demo,
+                      result_json=res.model_dump_json()))
+    item.marketing_description = res.text
+    item.marketing_description_source = res.provider
+    item.marketing_description_updated_at = utcnow()
+    item.description_confirmed = False
+    sync_public_description(item)
     db.commit()
     return {**res.model_dump(), "item": item_out(db, item, user, detail=True)}
 
