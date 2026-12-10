@@ -18,7 +18,8 @@ export async function render(view, { id, query }) {
     revision_requested: `<div class="notice warn" style="margin-top:14px"><strong>審核員要求補件</strong><div style="margin-top:4px;white-space:pre-wrap">${esc(last?.comment || "")}</div>
       <a class="btn sm" href="#/sell/${it.id}" style="margin-top:10px">修改商品資訊並重新送審</a></div>`,
     review_rejected: `<div class="notice bad" style="margin-top:14px"><strong>審核未通過</strong><div style="margin-top:4px;white-space:pre-wrap">原因：${esc(last?.comment || "")}</div>
-      <div class="tiny" style="margin-top:6px">此商品無法上架，也不會產生入庫 QR Code。有疑問可以在下方傳訊息給審核員。</div></div>`,
+      <div class="tiny" style="margin-top:6px">目前不會公開，也不會產生入庫 QR Code。可以依原因修正照片或商品資料後重新送審；有疑問可以在下方傳訊息給審核員。</div>
+      <a class="btn sm" href="#/sell/${it.id}" id="fix-rejected" style="margin-top:10px">修改商品資訊並重新送審</a></div>`,
   }[it.status] || "";
 
   view.innerHTML = `

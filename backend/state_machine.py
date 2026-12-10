@@ -36,6 +36,7 @@ TRANSITIONS: dict[tuple[str, str], set[str]] = {
     (S.PENDING_REVIEW, S.CANCELLED): {"owner", "admin"},
     (S.REVISION_REQUESTED, S.PENDING_REVIEW): {"owner"},    # 修改後重新送審
     (S.REVISION_REQUESTED, S.CANCELLED): {"owner", "admin"},
+    (S.REVIEW_REJECTED, S.PENDING_REVIEW): {"owner"},       # 審核未通過：修正照片／資料後重新送審
     (S.REVIEW_REJECTED, S.CANCELLED): {"owner", "admin"},
     (S.LISTED, S.DRAFT): {"owner"},             # 尚未報到前可撤回修改
     (S.LISTED, S.CANCELLED): {"owner", "admin"},

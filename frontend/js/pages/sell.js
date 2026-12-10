@@ -12,17 +12,19 @@ export async function render(view, { id, query }) {
 
   const [cats, arInfo] = await Promise.all([get("/api/categories"), arDiagnose()]);
   let item = await get(`/api/items/${id}`);
-  if (!["draft", "revision_requested"].includes(item.status)) {
+  if (!["draft", "revision_requested", "review_rejected"].includes(item.status)) {
     view.innerHTML = `<div class="empty">${icon("box")}<h2>此商品已送出</h2><p>目前狀態：${esc(item.status_label)}</p><a class="btn" href="#/listing/${item.id}">查看審核狀態</a></div>`;
     return;
   }
-  // 審核員要求補件：在每一步上方顯示補件要求
+  // 審核員要求補件／審核未通過：在每一步上方顯示審核員的說明，修正後在最後一步重新送審
   let revisionNote = "";
-  if (item.status === "revision_requested") {
+  const isResubmit = ["revision_requested", "review_rejected"].includes(item.status);
+  if (isResubmit) {
     const st = await get(`/api/seller/items/${item.id}/review`);
-    const last = st.reviews.find((r) => r.status === "revision_requested");
-    revisionNote = `<div class="notice warn small"><strong>審核員要求補件：</strong>${esc(last?.comment || "")}
-      <div class="tiny" style="margin-top:4px">修改完成後請在最後一步重新送出審核。<a href="#/listing/${item.id}">查看審核訊息</a></div></div>`;
+    const rejected = item.status === "review_rejected";
+    const last = st.reviews.find((r) => r.status === (rejected ? "rejected" : "revision_requested"));
+    revisionNote = `<div class="notice ${rejected ? "bad" : "warn"} small" id="review-note"><strong>${rejected ? "審核未通過原因" : "審核員要求補件"}：</strong>${esc(last?.comment || "")}
+      <div class="tiny" style="margin-top:4px">可以修改照片、尺寸、問答或商品說明，完成後請在最後一步重新送出審核。<a href="#/listing/${item.id}">查看審核訊息</a></div></div>`;
   }
   let step = Math.min(Math.max(parseInt(query.get("step") || "0", 10) || 0, 0), 3);
   let copyInfo = item.description_source ? { provider: item.description_source } : null;
@@ -374,7 +376,7 @@ export async function render(view, { id, query }) {
         <span>我已確認選擇公開的描述與商品實際狀況相符，沒有誇大或遺漏重要瑕疵。按下 Submit for Review 後，商品會交由審核人員人工審核；審核通過後才會公開在 Marketplace，並產生專屬的入庫 QR Code。</span></label>
       <div class="field"><label for="note">給審核員的補充說明（選填）</label>
         <textarea id="note" class="textarea" maxlength="500" style="min-height:60px" placeholder="例如：已補上背面照片、尺寸已重新測量"></textarea></div>
-    `, item.status === "revision_requested" ? "重新送出審核 Resubmit" : "Submit for Review 送出審核");
+    `, isResubmit ? "重新送出審核 Resubmit" : "Submit for Review 送出審核");
     view.className = "view medium";
     bindCommon();
     const $ = (s) => view.querySelector(s);

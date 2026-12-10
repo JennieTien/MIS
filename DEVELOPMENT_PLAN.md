@@ -139,7 +139,7 @@ MIS/
 | AI 服務狀態 | ✅ | Admin 總覽顯示各功能目前來源（Demo／Claude／規則／裝置）、是否有金鑰、最近一次真實 AI 結果；Claude 模式可「測試連線」（不計費） |
 | F7 送出審核 → 人工審核 → 入庫 QR Code | ✅ | 必填欄位齊全才能送審（Pending Review，不公開、不能預訂、沒有 QR）；**Reviewer 核准後**才變成 Listed（公開、可預訂），同時由後端產生綁定 Listing ID + Seller ID 的入庫 QR（只含隨機 token，不含個資），可下載／分享 |
 | 商品審核員（Reviewer）獨立帳號 | ✅ | 共用帳密由伺服器環境變數設定（只存 PBKDF2 雜湊）；HttpOnly Session Cookie；登入失敗鎖定；只能審核、私訊、看紀錄，不能買賣或改設定（前端路由與後端 API 都檢查） |
-| 審核後台（Overview／Pending／Approved／Rejected／Revision／Messages／History） | ✅ | 審核詳細頁顯示照片、所有欄位、AI 分析、賣家說明、歷次送審差異、歷史與私訊；Approve／Reject（必填原因）／Request Revision（必填說明）；防止重複審核 |
+| 審核後台（Overview／Pending／Approved／Rejected／Revision／Messages／History） | ✅ | 審核詳細頁顯示照片、所有欄位、AI 分析、賣家說明、歷次送審差異、歷史與私訊；Approve／Reject（必填原因）／Request Revision（必填說明）；防止重複審核。審核未通過（Reject）的商品，賣家可修正照片與資料後重新送審（2026-12-10 起） |
 | 賣家「My Review Status」與審核私訊 | ✅ | 各階段件數、拒絕原因、補件要求、修改後重新送審；每件商品一個賣家↔審核員對話，含時間與未讀數 |
 | F8 倉庫 QR 報到、閘門、確認交付、品管 | ✅ | 掃描驗證成功才開閘門並記錄；掃描只代表報到，工作人員確認放入儲位後才是 Stored，品管通過才是 Available；失敗、重複掃描一律拒絕且不改狀態；每次掃描都有紀錄。閘門為 **Mock Gate Demo**（未連接實體設備）；相機掃描為 🟢（需實機） |
 | 倉儲庫存管理 | ✅ | Staff「倉儲庫存」：在庫商品、儲位、入庫時間、預訂／取貨資訊，可移動儲位（已預訂的買家會收到通知） |

@@ -92,7 +92,7 @@ function rowHTML(it) {
   if (it.status === "draft") actions.push(`<a class="btn sm" href="#/sell/${it.id}">繼續編輯</a>`, `<button class="btn ghost sm" data-act="cancel" data-id="${it.id}">取消</button>`);
   if (it.status === "pending_review") actions.push(`<a class="btn ghost sm" href="#/listing/${it.id}">查看審核狀態</a>`, `<button class="btn ghost sm" data-act="cancel" data-id="${it.id}">取消申請</button>`);
   if (it.status === "revision_requested") actions.push(`<a class="btn sm" href="#/sell/${it.id}">修改並重新送審</a>`, `<a class="btn ghost sm" href="#/listing/${it.id}">查看補件要求</a>`, `<button class="btn ghost sm" data-act="cancel" data-id="${it.id}">取消</button>`);
-  if (it.status === "review_rejected") actions.push(`<a class="btn ghost sm" href="#/listing/${it.id}">查看拒絕原因</a>`, `<button class="btn ghost sm" data-act="cancel" data-id="${it.id}">移除</button>`);
+  if (it.status === "review_rejected") actions.push(`<a class="btn sm" href="#/sell/${it.id}">修改並重新送審</a>`, `<a class="btn ghost sm" href="#/listing/${it.id}">查看拒絕原因</a>`, `<button class="btn ghost sm" data-act="cancel" data-id="${it.id}">移除</button>`);
   if (rv) actions.push(`<a class="btn ghost sm" href="#/listing/${it.id}?m=1">審核員訊息${it.unread_messages ? ` <span class="badge bad">${it.unread_messages}</span>` : ""}</a>`);
   if (it.qr?.status === "active") actions.push(`<button class="btn sm" data-act="qr" data-id="${it.id}">${icon("qr").replace("<svg", '<svg style="width:16px;height:16px"')} 入庫 QR Code</button>`);
   if (it.status === "listed" && !arrived) actions.push(`<button class="btn ghost sm" data-act="withdraw" data-id="${it.id}">撤回編輯</button>`, `<button class="btn ghost sm" data-act="cancel" data-id="${it.id}">取消</button>`);

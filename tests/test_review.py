@@ -10,7 +10,7 @@ from backend.main import app
 from backend.models import (AuditLog, CheckinToken, Item, ProductReview, ReviewerLoginAttempt, ReviewHistory,
                             ReviewMessage)
 from backend.reviewer_auth import hash_password
-from conftest import REVIEWER_PASS, REVIEWER_USER, XHR, login, publish, reviewer_client
+from conftest import REVIEWER_PASS, REVIEWER_USER, XHR, login, png_bytes, publish, reviewer_client
 from test_flows import _create_listing
 from test_phase2 import PASS, _free_slot, _scan
 from test_phase4 import _pickup_slot
@@ -275,12 +275,28 @@ def test_reject_requires_reason_and_seller_sees_it(client, H):
     st = client.get(f"/api/seller/items/{iid}/review", headers=h).json()
     assert st["item"]["status"] == "review_rejected" and st["item"]["status_label"] == "審核未通過"
     assert st["reviews"][0]["status"] == "rejected" and st["reviews"][0]["comment"] == "照片與商品不符"
-    assert st["qr"] is None and not st["can_edit"]
-    assert any(n["title"] == "審核未通過" and "照片與商品不符" in n["body"]
+    assert st["qr"] is None and st["can_edit"] and st["can_resubmit"]
+    assert any(n["title"] == "審核未通過" and "照片與商品不符" in n["body"] and "重新送出審核" in n["body"]
                for n in client.get("/api/notifications", headers=h).json())
     assert any(r["id"] == iid for r in RV().get("/api/reviewer/reviews?tab=rejected").json())
-    # 賣家不能把被拒絕的商品改回審核通過，也不能自行送審
-    assert client.post(f"/api/seller/items/{iid}/submit", headers=h).status_code == 409
+    # 審核未通過：賣家可以修正照片與商品說明後重新送審（仍不會公開、也不會有 QR，直到審核員核准）
+    old_photo = st["item"]["photos"][0]["id"] if st["item"].get("photos") else None
+    up = client.post(f"/api/seller/items/{iid}/photos", headers=h,
+                     files={"file": ("new.png", png_bytes((90, 120, 150)), "image/png")}, data={"kind": "photo"})
+    assert up.status_code == 200, up.text
+    if old_photo:
+        assert client.delete(f"/api/seller/items/{iid}/photos/{old_photo}", headers=h).status_code == 200
+    r = client.patch(f"/api/seller/items/{iid}", headers=h, json={"general_description": "已重新拍攝正面照片",
+                                                                   "description_confirmed": True})
+    assert r.status_code == 200 and r.json()["description"] == "已重新拍攝正面照片"
+    assert iid not in _public_ids(client) and _tokens(iid) == 0
+    r = client.post(f"/api/seller/items/{iid}/submit", headers=h, json={"note": "照片已重拍"})
+    assert r.status_code == 200, r.text
+    st = client.get(f"/api/seller/items/{iid}/review", headers=h).json()
+    assert st["item"]["status"] == "pending_review" and st["reviews"][0]["round"] == 2
+    assert any(r["id"] == iid for r in RV().get("/api/reviewer/reviews?tab=pending").json())
+    # 送審中又不能修改
+    assert client.patch(f"/api/seller/items/{iid}", headers=h, json={"title": "x"}).status_code == 409
     assert client.post(f"/api/seller/items/{iid}/cancel", headers=h).status_code == 200
 
 

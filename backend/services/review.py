@@ -73,7 +73,7 @@ def latest_review(db: Session, item_id: int) -> ProductReview | None:
 def submit(db: Session, item: Item, seller: User, note: str = "") -> ProductReview:
     """賣家送審（或修改後重新送審）。呼叫前 item 已由 own_item 鎖定並確認是本人的商品。"""
     frm = item.status
-    if frm not in (S.DRAFT, S.REVISION_REQUESTED):
+    if frm not in (S.DRAFT, S.REVISION_REQUESTED, S.REVIEW_REJECTED):
         raise HTTPException(409, f"商品目前狀態為「{sm.STATUS_LABELS.get(frm, frm)}」，無法送出審核")
     sm.transition(db, item, S.PENDING_REVIEW, seller, "owner", "seller submitted for review")
     rounds = db.scalar(select(func.count()).select_from(ProductReview).where(ProductReview.item_id == item.id)) or 0
@@ -85,7 +85,7 @@ def submit(db: Session, item: Item, seller: User, note: str = "") -> ProductRevi
     except IntegrityError:  # 部分唯一索引：同一件商品已有待審核申請
         db.rollback()
         raise HTTPException(409, "此商品已在等待審核")
-    action = "resubmitted" if frm == S.REVISION_REQUESTED or rounds else "submitted"
+    action = "resubmitted" if frm in (S.REVISION_REQUESTED, S.REVIEW_REJECTED) or rounds else "submitted"
     add_history(db, item, action, "seller", review=rv, user=seller, frm=frm, to=S.PENDING_REVIEW, comment=rv.seller_note)
     db.add(ReviewerNotification(item_id=item.id, kind="resubmission" if action == "resubmitted" else "new_submission",
                                 title="賣家重新送審" if action == "resubmitted" else "新的待審核商品",
@@ -154,7 +154,8 @@ def reject(db: Session, item_id: int, account: str, reason: str) -> tuple[Item, 
     add_history(db, item, "rejected", "reviewer", review=rv, account=account, frm=S.PENDING_REVIEW,
                 to=S.REVIEW_REJECTED, comment=reason)
     db.add(Notification(user_id=item.seller_id, title="審核未通過",
-                        body=f"「{item.title}」（Listing #{item.id}）未通過上架審核。原因：{reason}"))
+                        body=f"「{item.title}」（Listing #{item.id}）未通過上架審核。原因：{reason}。"
+                             "您可以依原因修改照片或商品資料後重新送出審核，或移除此商品。"))
     return item, rv
 
 

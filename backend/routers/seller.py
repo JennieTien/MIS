@@ -37,9 +37,10 @@ def own_item(db: Session, item_id: int, user: User) -> Item:
 
 
 def require_draft(item: Item):
-    """可以修改商品資料的狀態：草稿，或審核員要求補件（Revision Requested）。送審中與審核通過後都不能直接修改。"""
+    """可以修改商品資料的狀態：草稿、審核員要求補件（Revision Requested）、審核未通過（修正後可重新送審）。
+    送審中與審核通過後都不能直接修改。"""
     if item.status not in S.EDITABLE:
-        raise HTTPException(409, "只有草稿或「需要修改」的商品可以編輯")
+        raise HTTPException(409, "只有草稿、「需要修改」或「審核未通過」的商品可以編輯")
 
 
 class ItemCreate(BaseModel):
@@ -641,7 +642,7 @@ def review_status(item_id: int, user: User = Depends(seller_only), db: Session =
             "messages": review_svc.messages(db, item.id),
             "can_message": review_svc.has_submission(db, item.id),
             "can_edit": item.status in S.EDITABLE,
-            "can_resubmit": item.status == S.REVISION_REQUESTED}
+            "can_resubmit": item.status in (S.REVISION_REQUESTED, S.REVIEW_REJECTED)}
 
 
 class MessageBody(BaseModel):

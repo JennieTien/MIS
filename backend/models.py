@@ -30,7 +30,7 @@ class ItemStatus:
     CANCELLED = "cancelled"
 
     REVIEW = {PENDING_REVIEW, REVISION_REQUESTED, REVIEW_REJECTED}
-    EDITABLE = {DRAFT, REVISION_REQUESTED}            # 賣家可以修改商品資料的狀態
+    EDITABLE = {DRAFT, REVISION_REQUESTED, REVIEW_REJECTED}  # 賣家可以修改商品資料的狀態（審核未通過也能修正後重新送審）
     RESERVABLE = {LISTED, STORED, AVAILABLE}          # 買家可以線上預訂的狀態
     PUBLIC = {LISTED, STORED, AVAILABLE, RESERVED, SOLD, PICKED_UP}
     # 「可能」在倉庫中的狀態：RESERVED 可能尚未入庫，需另看 storage_slot_id／庫存紀錄
