@@ -60,7 +60,7 @@ export async function render(view, { id, query }) {
         <div class="field"><label for="model">型號（選填）</label><input id="model" class="input" maxlength="60" placeholder="機身銘牌上的型號" value="${esc(item.model_number || "")}"></div>
         <div class="field"><label for="oprice">商品原價（選填）</label><input id="oprice" class="input" type="number" inputmode="numeric" min="1" max="1000000" step="1" placeholder="NT$" value="${item.original_price ?? ""}"></div>
       </div>
-      <p class="tiny muted" style="margin:-6px 0 0">填了原價，建議售價會依原價與使用年限計算；不填則依平台同類商品行情估算。原價不會公開給買家。</p>
+      <p class="tiny muted" style="margin:-6px 0 0">填了原價，建議售價會依原價、外觀新舊與使用年限計算；不填則依平台同類商品行情估算。原價不會公開給買家。</p>
       <div class="field"><label for="cat">商品類別</label><select id="cat" class="select"><option value="">請選擇</option>
         ${cats.map((c) => `<option value="${c.id}" ${c.id === cid ? "selected" : ""}>${esc(c.name)}${c.is_electric ? "（電器）" : ""}</option>`).join("")}</select></div>
 

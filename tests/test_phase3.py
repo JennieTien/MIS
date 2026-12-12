@@ -223,17 +223,19 @@ def test_price_suggestion_from_original_price(client, H):
     assert item["original_price"] == 1990
     assert item["description_confirmed"] is True  # 原價不影響描述，不需重新確認
     s = client.get(f"/api/seller/price-suggestion?item_id={iid}", headers=H["seller"]).json()
-    # 原價 1990 × 0.8（1–2 年）= 1592 → 1590；不套用外觀係數
+    # 原價 1990 × 0.9（外觀 4 星）× 0.8（1–2 年）= 1432.8 → 1430
     assert s["source"] == "seller_original" and s["base"] == 1990
-    assert s["price"] == 1590 and s["low"] == 1350 and s["high"] == 1830
-    assert s["is_ai"] is False and len(s["steps"]) == 2
+    assert s["price"] == 1430 and s["low"] == 1220 and s["high"] == 1640
+    assert s["is_ai"] is False and len(s["steps"]) == 3
 
-    client.patch(f"/api/seller/items/{iid}", headers=H["seller"], json={"usage_period": "lt1"})
+    # 5 星 × 1.0（不會往上加）× 0.9（一年內）= 1791 → 1790；範圍上限不超過原價
+    client.patch(f"/api/seller/items/{iid}", headers=H["seller"], json={"seller_condition": 5, "usage_period": "lt1"})
     s = client.get(f"/api/seller/price-suggestion?item_id={iid}", headers=H["seller"]).json()
-    assert s["price"] == 1790 and s["high"] == 1990  # 範圍上限不超過原價
+    assert s["price"] == 1790 and s["high"] == 1990
 
-    client.patch(f"/api/seller/items/{iid}", headers=H["seller"], json={"usage_period": "gt2"})
-    assert client.get(f"/api/seller/price-suggestion?item_id={iid}", headers=H["seller"]).json()["price"] == 1390
+    # 1 星 × 0.55 × 0.7（2 年以上）= 766.15 → 770
+    client.patch(f"/api/seller/items/{iid}", headers=H["seller"], json={"seller_condition": 1, "usage_period": "gt2"})
+    assert client.get(f"/api/seller/price-suggestion?item_id={iid}", headers=H["seller"]).json()["price"] == 770
 
     # 清除原價 → 回到原本的平台行情算法
     client.patch(f"/api/seller/items/{iid}", headers=H["seller"], json={"original_price": None})

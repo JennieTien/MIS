@@ -7,8 +7,8 @@
 2. 調整：基準價 × 外觀新舊係數 × 使用年限係數（係數為平台預設規則，見下方表格）。
 3. 範圍：建議價 ±15%，四捨五入到 10 元。賣家可自行決定最終售價。
 
-賣家有填商品原價時改用另一種算法：原價 × 使用年限折價（ORIGINAL_USAGE_FACTOR），不再套用平台基準價與外觀係數；
-建議價與範圍上限都不超過原價。
+賣家有填商品原價時改用另一種算法：原價 × 外觀星等折價（ORIGINAL_CONDITION_FACTOR）× 使用年限折價（ORIGINAL_USAGE_FACTOR），
+不使用平台基準價；建議價與範圍上限都不超過原價。
 """
 from __future__ import annotations
 
@@ -25,7 +25,8 @@ CONDITION_LABEL = {5: "近全新", 4: "良好", 3: "使用痕跡明顯", 2: "瑕
 USAGE_FACTOR = {"lt1": 1.05, "1to2": 1.0, "gt2": 0.9}
 USAGE_LABEL = {"lt1": "一年內", "1to2": "1–2 年", "gt2": "2 年以上"}
 RANGE = 0.15
-# 有填原價時的使用年限折價
+# 有填原價時的折價（以原價為上限，所以外觀最高 1.0，不像平台基準價可以往上加）
+ORIGINAL_CONDITION_FACTOR = {5: 1.0, 4: 0.9, 3: 0.75, 2: 0.55, 1: 0.55}
 ORIGINAL_USAGE_FACTOR = {"lt1": 0.9, "1to2": 0.8, "gt2": 0.7}
 
 
@@ -50,7 +51,7 @@ def base_price(db: Session, cat: Category, exclude_item_id: int | None = None) -
 def suggest(db: Session, cat: Category, condition: int | None = None, usage: str | None = None,
             exclude_item_id: int | None = None, original_price: int | None = None) -> dict:
     if original_price:
-        return suggest_from_original(original_price, usage)
+        return suggest_from_original(original_price, condition, usage)
     base, basis, source = base_price(db, cat, exclude_item_id)
     out = {"price": None, "low": None, "high": None, "base": base, "basis": basis, "source": source,
            "steps": [], "is_ai": False,
@@ -76,18 +77,28 @@ def suggest(db: Session, cat: Category, condition: int | None = None, usage: str
     return out
 
 
-def suggest_from_original(original: int, usage: str | None) -> dict:
-    """賣家有填原價：原價 × 使用年限折價，四捨五入到 10 元，且不超過原價。"""
+def suggest_from_original(original: int, condition: int | None, usage: str | None) -> dict:
+    """賣家有填原價：原價 × 外觀星等折價 × 使用年限折價，四捨五入到 10 元，且不超過原價。"""
     basis = f"賣家填寫的商品原價 NT$ {original}"
     out = {"price": None, "low": None, "high": None, "base": original, "basis": basis, "source": "seller_original",
            "steps": [], "is_ai": False,
-           "disclaimer": "依您填寫的原價與使用年限估算，非 AI、非外部市場行情；僅供參考，售價由賣家自行決定。"}
+           "disclaimer": "依您填寫的原價、外觀自評與使用年限估算，非 AI、非外部市場行情；僅供參考，售價由賣家自行決定。"}
     if usage not in ORIGINAL_USAGE_FACTOR:
         out["basis"] = f"{basis}；請先選擇使用時間，才能計算使用年限折價"
         return out
+    steps = [f"原價 NT$ {original}（賣家填寫）"]
+    value = float(original)
+    if condition in ORIGINAL_CONDITION_FACTOR:
+        cf = ORIGINAL_CONDITION_FACTOR[condition]
+        value *= cf
+        steps.append(f"外觀 {condition} 星（{CONDITION_LABEL[condition]}）× {cf:g}")
+    else:
+        steps.append("外觀尚未評估，不調整")
     f = ORIGINAL_USAGE_FACTOR[usage]
-    price = min(_round10(original * f), original)
+    value *= f
+    steps.append(f"使用 {USAGE_LABEL[usage]} × {f:g}")
+    price = min(_round10(value), original)
     out.update(price=price, low=min(_round10(price * (1 - RANGE)), original),
                high=min(_round10(price * (1 + RANGE)), original),
-               steps=[f"原價 NT$ {original}（賣家填寫）", f"使用 {USAGE_LABEL[usage]} × {f:g}"])
+               steps=steps)
     return out
