@@ -54,6 +54,7 @@ class ItemUpdate(BaseModel):
     category_id: Optional[int] = None
     listing_type: Optional[Literal["sell", "donate"]] = None
     price: Optional[int] = Field(default=None, ge=0, le=100000)
+    original_price: Optional[int] = Field(default=None, ge=1, le=1000000)  # 選填；送 null 代表清除
     length_cm: Optional[float] = Field(default=None, gt=0, le=500)
     width_cm: Optional[float] = Field(default=None, gt=0, le=500)
     height_cm: Optional[float] = Field(default=None, gt=0, le=500)
@@ -127,7 +128,8 @@ def update_item(item_id: int, body: ItemUpdate, user: User = Depends(seller_only
         m = data.get("marketing_description", item.marketing_description) or ""
         if not m.strip():
             raise HTTPException(400, "請先生成或輸入行銷描述，再選擇使用行銷描述")
-    content_fields = set(data) - DESC_FIELDS
+    # 原價只用來算建議價，不會寫進商品描述，所以改原價不需要重新確認描述
+    content_fields = set(data) - DESC_FIELDS - {"original_price"}
     old_general, old_marketing = item.general_description, item.marketing_description
     for k, v in data.items():
         setattr(item, k, v.strip() if isinstance(v, str) else v)
@@ -276,14 +278,15 @@ def ai_marketing(item_id: int, user: User = Depends(seller_only), db: Session = 
 @router.get("/price-suggestion")
 def price_suggestion(category_id: Optional[int] = None, item_id: Optional[int] = None,
                      user: User = Depends(seller_only), db: Session = Depends(get_db)):
-    """建議售價（規則估算，非 AI）。帶 item_id 時依該商品的外觀自評與使用時間調整。"""
+    """建議售價（規則估算，非 AI）。帶 item_id 時：有填原價就用原價 × 使用年限折價，否則依外觀自評與使用時間調整基準價。"""
     item = own_item(db, item_id, user) if item_id else None
     cid = category_id or (item.category_id if item else None)
     cat = db.get(Category, cid) if cid else None
     if not cat:
         raise HTTPException(404, "類別不存在")
     return pricing.suggest(db, cat, item.seller_condition if item else None, item.usage_period if item else None,
-                           exclude_item_id=item.id if item else None)
+                           exclude_item_id=item.id if item else None,
+                           original_price=item.original_price if item else None)
 
 
 # ---------- 商品尺寸：手動輸入／手機 AR 測量（二選一） ----------

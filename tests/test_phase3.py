@@ -214,3 +214,32 @@ def test_items_brand_columns_added_on_upgrade(monkeypatch):
         cols = {r[1] for r in conn.execute(text("PRAGMA table_info(items)"))}
     assert {"brand", "model_number"} <= cols
     eng.dispose()
+
+
+def test_price_suggestion_from_original_price(client, H):
+    iid = _create_listing(client, H["seller"], title="原價電風扇", slug="fan", price=500)
+    item = client.patch(f"/api/seller/items/{iid}", headers=H["seller"],
+                        json={"original_price": 1990, "usage_period": "1to2", "description_confirmed": True}).json()
+    assert item["original_price"] == 1990
+    assert item["description_confirmed"] is True  # 原價不影響描述，不需重新確認
+    s = client.get(f"/api/seller/price-suggestion?item_id={iid}", headers=H["seller"]).json()
+    # 原價 1990 × 0.8（1–2 年）= 1592 → 1590；不套用外觀係數
+    assert s["source"] == "seller_original" and s["base"] == 1990
+    assert s["price"] == 1590 and s["low"] == 1350 and s["high"] == 1830
+    assert s["is_ai"] is False and len(s["steps"]) == 2
+
+    client.patch(f"/api/seller/items/{iid}", headers=H["seller"], json={"usage_period": "lt1"})
+    s = client.get(f"/api/seller/price-suggestion?item_id={iid}", headers=H["seller"]).json()
+    assert s["price"] == 1790 and s["high"] == 1990  # 範圍上限不超過原價
+
+    client.patch(f"/api/seller/items/{iid}", headers=H["seller"], json={"usage_period": "gt2"})
+    assert client.get(f"/api/seller/price-suggestion?item_id={iid}", headers=H["seller"]).json()["price"] == 1390
+
+    # 清除原價 → 回到原本的平台行情算法
+    client.patch(f"/api/seller/items/{iid}", headers=H["seller"], json={"original_price": None})
+    s = client.get(f"/api/seller/price-suggestion?item_id={iid}", headers=H["seller"]).json()
+    assert s["source"] != "seller_original"
+
+    # 原價不公開給買家；不合理的金額會被拒絕
+    assert "original_price" not in client.get(f"/api/items/{iid}", headers=H["buyer2"]).json()
+    assert client.patch(f"/api/seller/items/{iid}", headers=H["seller"], json={"original_price": 0}).status_code == 422

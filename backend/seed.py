@@ -217,6 +217,9 @@ def migrate(db: Session) -> None:
     # QR Code 入庫報到：上架時間欄位、商品狀態 pending_inspection → listed
     if "listed_at" not in item_cols:
         db.execute(text("ALTER TABLE items ADD COLUMN listed_at TIMESTAMP"))
+    # 賣家自填的商品原價（選填），用來計算建議售價
+    if "original_price" not in item_cols:
+        db.execute(text("ALTER TABLE items ADD COLUMN original_price INTEGER"))
     # 商品尺寸：手動輸入／手機相機測量（AR 或參考物拍照）二選一
     _migrate_measurement_columns(db)
     if db.get_bind().dialect.name == "postgresql":

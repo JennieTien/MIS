@@ -160,6 +160,7 @@ CREATE TABLE items (
 	category_id INTEGER, 
 	listing_type VARCHAR(10) NOT NULL, 
 	price INTEGER NOT NULL, 
+	original_price INTEGER, 
 	status VARCHAR(30) NOT NULL, 
 	length_cm FLOAT, 
 	width_cm FLOAT, 

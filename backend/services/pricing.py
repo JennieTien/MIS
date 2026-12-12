@@ -6,6 +6,9 @@
    不足時改用 Admin 設定的類別參考價；兩者都沒有就不提供建議價（不虛構數字）。
 2. 調整：基準價 × 外觀新舊係數 × 使用年限係數（係數為平台預設規則，見下方表格）。
 3. 範圍：建議價 ±15%，四捨五入到 10 元。賣家可自行決定最終售價。
+
+賣家有填商品原價時改用另一種算法：原價 × 使用年限折價（ORIGINAL_USAGE_FACTOR），不再套用平台基準價與外觀係數；
+建議價與範圍上限都不超過原價。
 """
 from __future__ import annotations
 
@@ -22,6 +25,8 @@ CONDITION_LABEL = {5: "近全新", 4: "良好", 3: "使用痕跡明顯", 2: "瑕
 USAGE_FACTOR = {"lt1": 1.05, "1to2": 1.0, "gt2": 0.9}
 USAGE_LABEL = {"lt1": "一年內", "1to2": "1–2 年", "gt2": "2 年以上"}
 RANGE = 0.15
+# 有填原價時的使用年限折價
+ORIGINAL_USAGE_FACTOR = {"lt1": 0.9, "1to2": 0.8, "gt2": 0.7}
 
 
 def _round10(v: float) -> int:
@@ -43,7 +48,9 @@ def base_price(db: Session, cat: Category, exclude_item_id: int | None = None) -
 
 
 def suggest(db: Session, cat: Category, condition: int | None = None, usage: str | None = None,
-            exclude_item_id: int | None = None) -> dict:
+            exclude_item_id: int | None = None, original_price: int | None = None) -> dict:
+    if original_price:
+        return suggest_from_original(original_price, usage)
     base, basis, source = base_price(db, cat, exclude_item_id)
     out = {"price": None, "low": None, "high": None, "base": base, "basis": basis, "source": source,
            "steps": [], "is_ai": False,
@@ -66,4 +73,21 @@ def suggest(db: Session, cat: Category, condition: int | None = None, usage: str
         steps.append("使用時間尚未填寫，不調整")
     price = _round10(value)
     out.update(price=price, low=_round10(price * (1 - RANGE)), high=_round10(price * (1 + RANGE)), steps=steps)
+    return out
+
+
+def suggest_from_original(original: int, usage: str | None) -> dict:
+    """賣家有填原價：原價 × 使用年限折價，四捨五入到 10 元，且不超過原價。"""
+    basis = f"賣家填寫的商品原價 NT$ {original}"
+    out = {"price": None, "low": None, "high": None, "base": original, "basis": basis, "source": "seller_original",
+           "steps": [], "is_ai": False,
+           "disclaimer": "依您填寫的原價與使用年限估算，非 AI、非外部市場行情；僅供參考，售價由賣家自行決定。"}
+    if usage not in ORIGINAL_USAGE_FACTOR:
+        out["basis"] = f"{basis}；請先選擇使用時間，才能計算使用年限折價"
+        return out
+    f = ORIGINAL_USAGE_FACTOR[usage]
+    price = min(_round10(original * f), original)
+    out.update(price=price, low=min(_round10(price * (1 - RANGE)), original),
+               high=min(_round10(price * (1 + RANGE)), original),
+               steps=[f"原價 NT$ {original}（賣家填寫）", f"使用 {USAGE_LABEL[usage]} × {f:g}"])
     return out

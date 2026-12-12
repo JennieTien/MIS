@@ -81,7 +81,8 @@ def item_out(db: Session, item: Item, viewer: User | None = None, detail: bool =
         })
         if viewer and (viewer.id == item.seller_id or has_role(viewer, "staff")):
             # 兩則草稿只給賣家本人與工作人員；買家只看得到賣家最後確認公開的 description
-            d.update({"general_description": item.general_description,
+            d.update({"original_price": item.original_price,  # 賣家自填，只用於建議價，不公開給買家
+                      "general_description": item.general_description,
                       "marketing_description": item.marketing_description,
                       "marketing_description_source": item.marketing_description_source,
                       "marketing_description_updated_at": dt(item.marketing_description_updated_at)})

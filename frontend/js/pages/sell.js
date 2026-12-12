@@ -55,10 +55,12 @@ export async function render(view, { id, query }) {
     const cid = item.category?.id ?? "";
     view.innerHTML = shell(`
       <div class="field"><label for="title">商品名稱</label><input id="title" class="input" maxlength="60" placeholder="例如：直立式電風扇" value="${esc(item.title)}"></div>
-      <div class="dims-grid" style="grid-template-columns:1fr 1fr">
+      <div class="dims-grid">
         <div class="field"><label for="brand">品牌（選填）</label><input id="brand" class="input" maxlength="60" placeholder="例如：大同" value="${esc(item.brand || "")}"></div>
         <div class="field"><label for="model">型號（選填）</label><input id="model" class="input" maxlength="60" placeholder="機身銘牌上的型號" value="${esc(item.model_number || "")}"></div>
+        <div class="field"><label for="oprice">商品原價（選填）</label><input id="oprice" class="input" type="number" inputmode="numeric" min="1" max="1000000" step="1" placeholder="NT$" value="${item.original_price ?? ""}"></div>
       </div>
+      <p class="tiny muted" style="margin:-6px 0 0">填了原價，建議售價會依原價與使用年限計算；不填則依平台同類商品行情估算。原價不會公開給買家。</p>
       <div class="field"><label for="cat">商品類別</label><select id="cat" class="select"><option value="">請選擇</option>
         ${cats.map((c) => `<option value="${c.id}" ${c.id === cid ? "selected" : ""}>${esc(c.name)}${c.is_electric ? "（電器）" : ""}</option>`).join("")}</select></div>
 
@@ -92,9 +94,21 @@ export async function render(view, { id, query }) {
     bindCommon();
     let cond = item.seller_condition;
     const $ = (s) => view.querySelector(s);
-    const persistText = () => save({ title: $("#title").value.trim(), brand: $("#brand").value.trim(), model_number: $("#model").value.trim(),
-      category_id: $("#cat").value ? +$("#cat").value : null,
-      seller_condition: cond ?? null, defects_note: $("#defects").value.trim() });
+    // 原價：空白 = 不填（清除）；不是正整數時回傳 undefined，先不送出，按「下一步」時再提示
+    const readOriginal = () => {
+      const raw = $("#oprice").value.trim();
+      if (!raw) return $("#oprice").validity.badInput ? undefined : null;
+      const n = Number(raw);
+      return Number.isInteger(n) && n >= 1 && n <= 1000000 ? n : undefined;
+    };
+    const persistText = () => {
+      const data = { title: $("#title").value.trim(), brand: $("#brand").value.trim(), model_number: $("#model").value.trim(),
+        category_id: $("#cat").value ? +$("#cat").value : null,
+        seller_condition: cond ?? null, defects_note: $("#defects").value.trim() };
+      const op = readOriginal();
+      if (op !== undefined) data.original_price = op;
+      return save(data);
+    };
 
     $("#cat").addEventListener("change", () => {
       const c = catById(+$("#cat").value);
@@ -148,6 +162,7 @@ export async function render(view, { id, query }) {
       if (!item.category) throw new Error("請選擇商品類別");
       if (!(item.photos || []).some((p) => p.kind === "photo")) throw new Error("請至少上傳一張商品照片");
       if (!item.seller_condition) throw new Error("請評估外觀新舊程度");
+      if (readOriginal() === undefined) throw new Error("商品原價請輸入 1 以上的整數金額（NT$），或留白不填");
       go(1);
     }));
   }
@@ -309,7 +324,7 @@ export async function render(view, { id, query }) {
         ? `<div class="notice" style="margin-top:4px"><strong>建議 NT$ ${r.price}</strong>（合理範圍 NT$ ${r.low}–${r.high}） <a href="#" id="use-sug">使用此價格</a>
             <ul style="margin:6px 0 0;padding-left:18px">${r.steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
             <div class="tiny muted" style="margin-top:4px">${esc(r.disclaimer)}</div></div>`
-        : `<div class="notice" style="margin-top:4px">${esc(r.basis)}，請自行訂價。</div>`;
+        : `<div class="notice" style="margin-top:4px">${esc(r.basis)}${r.source === "seller_original" ? "。" : "，請自行訂價。"}</div>`;
       $("#use-sug")?.addEventListener("click", (ev) => { ev.preventDefault(); $("#price").value = r.price; toast("已填入建議價，可自行修改"); });
     }));
     $("#next").addEventListener("click", (e) => run(e.currentTarget, async () => {

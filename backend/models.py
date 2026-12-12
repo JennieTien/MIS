@@ -145,6 +145,8 @@ class Item(Base):
     category_id: Mapped[Optional[int]] = mapped_column(ForeignKey("categories.id"))
     listing_type: Mapped[str] = mapped_column(String(10), default="sell")  # sell / donate
     price: Mapped[int] = mapped_column(Integer, default=0)
+    # 賣家自填的商品原價（NT$，選填）。有填時建議價改用「原價 × 使用年限折價」，見 services/pricing.py
+    original_price: Mapped[Optional[int]] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(30), default=ItemStatus.DRAFT, index=True)
 
     # 尺寸（cm）與來源：ar / manual / staff。沒有量測結果時保持 NULL，不顯示虛構數據
