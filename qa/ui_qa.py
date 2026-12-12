@@ -656,14 +656,14 @@ with sync_playwright() as p:
     def dims_of(iid):
         return j(api.get(f"/api/items/{iid}", headers=H(T["seller"])))["dims"]
 
-    def to_measure(page, iid):
-        """上架表單 Step 2 選「使用手機測量」→ 按「開始測量」進入測量頁。"""
+    def to_measure(page, iid, pick="camera"):
+        """上架表單 Step 2 選「AR 測量」（ar）或「對準物／使用手機測量」（camera）→ 按「開始測量」進入測量頁。"""
         page.goto(f"{B}/#/sell/{iid}?step=1")
         settle(page)
-        page.click("[data-m='camera']")
+        page.click(f"[data-m='{pick}']")
         settle(page, 400)
         page.click("#cam-start")
-        page.wait_for_selector("[data-ref]", timeout=10000)
+        page.wait_for_selector("#m-ar-start" if pick == "ar" else "[data-ref]", timeout=10000)
         settle(page, 300)
 
     for vp in VIEWPORTS:
@@ -699,7 +699,7 @@ with sync_playwright() as p:
         # 拒絕相機權限（AR）
         iid = bare_draft(f"AR 拒絕權限 {vp}")
         ctx, page, errs = xr_page(vp, "deny")
-        to_measure(page, iid)
+        to_measure(page, iid, "ar")
         page.click("#m-ar-start")
         settle(page, 500)
         txt = page.inner_text("#m-ar") if page.locator("#m-ar").count() else ""
@@ -729,14 +729,23 @@ with sync_playwright() as p:
         ctx, page, errs = xr_page(vp, "device")
         page.goto(f"{B}/#/sell/{iid}?step=1")
         settle(page)
+        labels = [page.inner_text(f".method-card[data-m='{m}'] strong") for m in ("manual", "ar", "camera")]
+        check(f"[{vp}] 支援 AR 的裝置：Step 2 一開始就有三個選項", "手動填寫、AR 測量、對準物測量", "、".join(labels),
+              page.locator(".method-card").count() == 3 and labels == ["手動填寫", "AR 測量", "對準物測量"])
         page.click("[data-m='camera']")
         settle(page, 400)
-        check(f"[{vp}] 支援 AR 的裝置：Step 2 說明可以用 AR 或參考物", "說明含「支援 AR」與「參考物」", page.inner_text("#camera-panel")[:40].replace("\n", " "),
-              "支援 AR" in page.inner_text("#camera-panel") and "參考物" in page.inner_text("#camera-panel"))
+        check(f"[{vp}] 選「對準物測量」：說明參考物拍照、記錄為 mobile_photo", "含「參考物」、mobile_photo",
+              f"{page.inner_text('#camera-panel')[:30]} / {dims_of(iid)['method']}",
+              "參考物" in page.inner_text("#camera-panel") and dims_of(iid)["method"] == "mobile_photo")
+        page.click("[data-m='ar']")
+        settle(page, 400)
+        check(f"[{vp}] 改選「AR 測量」：說明偵測地面、不需參考物，記錄為 mobile_ar", "含「偵測地面」、mobile_ar",
+              f"{page.inner_text('#camera-panel')[:30]} / {dims_of(iid)['method']}",
+              "偵測地面" in page.inner_text("#camera-panel") and dims_of(iid)["method"] == "mobile_ar")
         page.click("#cam-start")
         page.wait_for_selector("#m-ar-start", timeout=10000)
-        check(f"[{vp}] 測量頁顯示 AR 測量（不需參考物）與參考物拍照兩種方式", "有 AR 按鈕與 2 種參考物（A4、卡片）", page.inner_text("#m-ar-start"),
-              page.inner_text("#m-ar-start") == "使用 AR 測量" and page.locator("[data-ref]").count() == 2)
+        check(f"[{vp}] 測量頁只顯示 AR 測量（不顯示參考物拍照）", "有 AR 按鈕、沒有參考物選項", page.inner_text("#m-ar-start"),
+              page.inner_text("#m-ar-start") == "開始 AR 測量" and page.locator("[data-ref]").count() == 0)
         page.click("#m-ar-start")
         page.wait_for_selector(".ar-overlay", timeout=5000)
         page.wait_for_timeout(200)

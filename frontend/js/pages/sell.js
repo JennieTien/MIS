@@ -167,21 +167,25 @@ export async function render(view, { id, query }) {
     }));
   }
 
-  // ---------- Step 2：商品尺寸（手動輸入／使用手機測量，二選一） ----------
-  // 使用手機測量在獨立的測量頁（#/measure/:id）進行：支援 WebXR 的 Android 可用 AR，其他手機（含 iPhone）用參考物拍照。
+  // ---------- Step 2：商品尺寸 ----------
+  // 支援 WebXR AR 的裝置：一開始就列出三個選項（手動填寫／AR 測量／對準物測量）；
+  // 其他裝置（含 iPhone）：手動輸入／使用手機測量（參考物拍照）。手機測量都在獨立的測量頁（#/measure/:id）進行。
   function step2() {
     const KEYS = ["length", "width", "height"];
     const ZH = { length: "長 Length", width: "寬 Width", height: "高 Height" };
     const CAMERA = ["mobile_ar", "mobile_photo"];
+    const AR = arInfo.supported;
     view.innerHTML = shell(`
       <div>
         <div class="label">商品尺寸<span class="tiny muted">・必填・單位 cm</span></div>
-        <p class="small muted" style="margin:2px 0 10px">請選擇一種測量方式（二選一）。品管時工作人員會再實際測量。</p>
-        <div class="method-pick" role="radiogroup" aria-label="尺寸測量方式">
+        <p class="small muted" style="margin:2px 0 10px">請選擇一種測量方式（${AR ? "三選一" : "二選一"}）。品管時工作人員會再實際測量。</p>
+        <div class="method-pick${AR ? " three" : ""}" role="radiogroup" aria-label="尺寸測量方式">
           <button type="button" class="method-card" role="radio" data-m="manual">
-            ${icon("edit").replace("<svg", '<svg class="mi"')}<strong>手動輸入尺寸</strong><span class="small muted">用捲尺量好後填入長、寬、高</span></button>
+            ${icon("edit").replace("<svg", '<svg class="mi"')}<strong>${AR ? "手動填寫" : "手動輸入尺寸"}</strong><span class="small muted">用捲尺量好後填入長、寬、高</span></button>
+          ${AR ? `<button type="button" class="method-card" role="radio" data-m="ar">
+            ${icon("ruler").replace("<svg", '<svg class="mi"')}<strong>AR 測量</strong><span class="small muted">用手機偵測地面後點商品兩端，不需要參考物</span></button>` : ""}
           <button type="button" class="method-card" role="radio" data-m="camera">
-            ${icon("ruler").replace("<svg", '<svg class="mi"')}<strong>使用手機測量</strong><span class="small muted">${arInfo.supported ? "AR 測量，或用參考物拍照測量" : "用參考物（A4 紙或標準卡片）拍照測量"}</span></button>
+            ${icon("camera").replace("<svg", '<svg class="mi"')}<strong>${AR ? "對準物測量" : "使用手機測量"}</strong><span class="small muted">用參考物（A4 紙或標準卡片）拍照測量</span></button>
         </div>
       </div>
       <div id="mpanel"></div>`);
@@ -190,24 +194,30 @@ export async function render(view, { id, query }) {
     const method = () => item.dims.method;
     const family = () => (CAMERA.includes(method()) ? "camera" : method());
     const completed = () => item.dims.status === "completed";
+    // 畫面上選中的選項：manual／ar（mobile_ar）／camera（mobile_photo）。不支援 AR 時 AR 結果也歸在「使用手機測量」。
+    const toPick = (m) => (m === "mobile_ar" && AR ? "ar" : CAMERA.includes(m) ? "camera" : m);
+    let pick = toPick(method());
 
     function paintPicker() {
       view.querySelectorAll(".method-card").forEach((b) => {
-        const on = b.dataset.m === family();
+        const on = b.dataset.m === pick;
         b.classList.toggle("on", on);
         b.setAttribute("aria-checked", on ? "true" : "false");
       });
     }
 
     async function choose(m) {
-      if (m === family()) return;
-      const target = m === "camera" ? "mobile_photo" : "manual";
-      if (method() && completed()) {
+      if (m === pick) return;
+      const target = { manual: "manual", ar: "mobile_ar", camera: "mobile_photo" }[m];
+      // AR ↔ 對準物：都是手機測量，已確認的結果保留到新結果確認後才取代，不需要詢問
+      const sameFamily = m !== "manual" && family() === "camera";
+      if (method() && completed() && !sameFamily) {
         const ok = await confirmDialog("切換測量方式？",
           `目前的尺寸 <strong>${esc(dims(item.dims))}</strong>（${esc(MEASURE_METHOD[method()])}）會被清除，需要${m === "manual" ? "重新填寫" : "用手機重新測量"}。`, "切換並清除");
         if (!ok) return;
       }
       item = await put(`/api/seller/items/${item.id}/dimensions/method`, { method: target });
+      pick = m;
       paint();
     }
     view.querySelectorAll(".method-card").forEach((b) => b.addEventListener("click", () => run(b, () => choose(b.dataset.m))));
@@ -245,31 +255,38 @@ export async function render(view, { id, query }) {
       const d = item.dims;
       const done = completed();
       const note = d.method === "mobile_ar" ? "AR 測量為估算值" : "由照片與參考物計算，含估計誤差";
+      const mode = !AR ? "" : pick === "ar" ? "?mode=ar" : "?mode=photo";
+      const guide = pick === "ar" ? `
+              <li>在光線充足、地面有紋理的地方，把商品放在地上</li>
+              <li>依畫面提示移動手機偵測地面，再點商品的兩端量長、寬，從地面往上量高</li>
+              <li>確認後自動帶回這裡（AR 為估算值，不提供誤差資訊）</li>` : `
+              <li>準備參考物：A4 白紙，或學生證、悠遊卡等標準卡片</li>
+              <li>參考物平貼在商品要量的那一面，正面拍一張（量寬、高）、側面拍一張（量長）</li>
+              <li>在照片上對準參考物、點商品兩端，確認後自動帶回這裡</li>`;
+      const replaceNote = done && AR && toPick(d.method) !== pick
+        ? `<p class="tiny muted" id="cam-replace" style="margin:0">用${pick === "ar" ? "AR 測量" : "對準物測量"}重新測量並確認後，才會取代上面的結果。</p>` : "";
       $("#mpanel").innerHTML = `<div class="card flat stack" id="camera-panel">
         ${done ? `<div class="ar-done" id="cam-done"><div class="row between"><strong>已確認的測量結果</strong><span class="badge ok">${esc(MEASURE_METHOD[d.method])}</span></div>
             ${dimsList(d)}<div class="tiny muted">測量時間：${fmtDateTime(d.measured_at)}・${note}，品管時工作人員會再實際測量。</div></div>`
           : d.status === "failed" ? `<div class="notice warn small" id="cam-failed">上次手機測量沒有完成，沒有儲存任何尺寸。請重新測量或改用手動輸入。</div>`
-          : `<ol class="small ar-guide" id="cam-guide">
-              ${arInfo.supported ? "<li>此裝置支援 AR：可以直接用 AR 量測，不需要參考物</li>" : ""}
-              <li>準備參考物：A4 白紙，或學生證、悠遊卡等標準卡片</li>
-              <li>參考物平貼在商品要量的那一面，正面拍一張（量寬、高）、側面拍一張（量長）</li>
-              <li>在照片上對準參考物、點商品兩端，確認後自動帶回這裡</li></ol>`}
-        <a class="btn block" id="cam-start" href="#/measure/${item.id}">${done || d.status === "failed" ? "重新測量" : "開始測量"}</a>
+          : `<ol class="small ar-guide" id="cam-guide">${guide}</ol>`}
+        ${replaceNote}
+        <a class="btn block" id="cam-start" href="#/measure/${item.id}${mode}">${done || d.status === "failed" ? "重新測量" : "開始測量"}</a>
       </div>`;
     }
 
     function paint() {
       paintPicker();
-      if (family() === "manual") manualPanel();
-      else if (family() === "camera") cameraPanel();
+      if (pick === "manual") manualPanel();
+      else if (pick === "camera" || pick === "ar") cameraPanel();
       else $("#mpanel").innerHTML = `<p class="small muted" id="pick-hint">請先選擇上方其中一種測量方式。</p>`;
     }
     paint();
 
     $("#next").addEventListener("click", (e) => run(e.currentTarget, async () => {
-      if (!method()) throw new Error("請選擇尺寸測量方式：手動輸入或使用手機測量");
+      if (!method()) throw new Error(AR ? "請選擇尺寸測量方式：手動填寫、AR 測量或對準物測量" : "請選擇尺寸測量方式：手動輸入或使用手機測量");
       if (family() === "camera") {
-        if (!completed()) throw new Error("請完成手機測量並按「確認並帶回表單」，或改用手動輸入");
+        if (!completed()) throw new Error(`請完成${AR ? (pick === "ar" ? "AR 測量" : "對準物測量") : "手機測量"}並按「確認並帶回表單」，或改用手動輸入`);
         return go(2);
       }
       const res = KEYS.map(check);

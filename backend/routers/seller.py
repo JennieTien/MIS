@@ -348,6 +348,10 @@ def choose_measurement_method(item_id: int, body: MethodBody, user: User = Depen
         if had_dims:
             item.description_confirmed = False
         db.commit()
+    elif item.measurement_method != body.method and item.measurement_status != "completed":
+        # 尚未有確認的結果時，可在 AR 測量與對準物（參考物）測量之間直接切換；已完成的結果要等新結果確認後才取代
+        item.measurement_method = body.method
+        db.commit()
     return item_out(db, item, user, detail=True)
 
 

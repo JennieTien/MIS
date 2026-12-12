@@ -2,6 +2,8 @@
 // 流程：選參考物 → 拍正面照片（量寬、高）→ 拍側面照片（量長）→ 每張照片先對準參考物四角，再點商品兩端
 //       → 確認並帶回表單（上傳照片與點位，後端重算驗證後才存成正式尺寸）。
 // 支援 WebXR AR 的裝置（主要是 Android Chrome）另外提供 AR 測量（不需參考物）；iPhone 等其他裝置只用參考物拍照。
+// 上架表單在支援 AR 的裝置上已讓使用者三選一：?mode=ar 只顯示 AR 測量，?mode=photo 只顯示對準物（參考物）測量；
+// 沒有 mode 時兩種都顯示。
 // 原則：只顯示由照片實際算出的數值；算不出來或不可靠就說明原因，不給數字。隨時可以改回手動輸入。
 import { api, get, post, put } from "../api.js";
 import { navigate } from "../app.js";
@@ -64,10 +66,12 @@ async function makePhoto(source, sw, sh) {
     imageData: ctx.getImageData(0, 0, c.width, c.height) };
 }
 
-export async function render(view, { id }) {
+export async function render(view, { id, query }) {
   view.className = "view narrow measure-page";
   let [item, arInfo] = await Promise.all([get(`/api/items/${id}`), arDiagnose()]);
   let arError = null;   // 最近一次 AR 失敗：{ code, message }
+  const asked = query?.get?.("mode");
+  let mode = arInfo.supported && ["ar", "photo"].includes(asked) ? asked : null;   // null：兩種都顯示
   if (!item.is_owner) {  // 真正的權限檢查在後端（只允許賣家本人寫入）；這裡只是給清楚的說明
     view.innerHTML = `<div class="empty">${icon("lock")}<h2>這不是你的商品</h2><p>只有刊登的賣家本人可以測量尺寸。</p><a class="btn" href="#/">回首頁</a></div>`;
     return;
@@ -155,19 +159,22 @@ export async function render(view, { id }) {
     view.innerHTML = `
       <div class="row between"><button class="back" id="m-back">${icon("chevL")} 回到上架表單</button>
         <span class="badge info">${esc(item.title || "商品")}</span></div>
-      <h1 class="page-title">使用手機測量<span class="en">Phone Measurement</span></h1>
-      <div class="notice small">把<strong>已知尺寸的參考物</strong>平貼在商品要量的那一面，拍照後對準參考物的四個角、再點商品的兩端，
-        系統依參考物換算實際長度。正面照片量寬和高，側面照片量長。<a href="#" id="m-manual">不想拍照？改用手動輸入</a></div>
-      ${cameraDiagnose().supported ? "" : `<div class="notice warn small" id="m-nocam">${esc(cameraDiagnose().reason)}可以改用「從相簿選擇」上傳照片。</div>`}
+      <h1 class="page-title">${mode === "ar" ? "AR 測量<span class=\"en\">AR Measurement</span>" : mode === "photo" ? "對準物測量<span class=\"en\">Reference Measurement</span>" : "使用手機測量<span class=\"en\">Phone Measurement</span>"}</h1>
+      ${mode === "ar" ? `<div class="notice small">用手機偵測地面後，點商品的兩端量長、寬，從地面往上量高，不需要參考物。
+          <a href="#" id="m-manual">改用手動填寫</a>・<a href="#" id="m-to-photo">改用對準物測量</a></div>`
+        : `<div class="notice small">把<strong>已知尺寸的參考物</strong>平貼在商品要量的那一面，拍照後對準參考物的四個角、再點商品的兩端，
+        系統依參考物換算實際長度。正面照片量寬和高，側面照片量長。<a href="#" id="m-manual">不想拍照？改用手動輸入</a>${mode === "photo" ? '・<a href="#" id="m-to-ar">改用 AR 測量</a>' : ""}</div>`}
+      ${mode === "ar" || cameraDiagnose().supported ? "" : `<div class="notice warn small" id="m-nocam">${esc(cameraDiagnose().reason)}可以改用「從相簿選擇」上傳照片。</div>`}
       ${saved ? `<p class="small" id="m-saved" style="margin:10px 0 0">目前已儲存：<strong>${esc(dims(item.dims))}</strong>（${esc(MEASURE_METHOD[item.dims.method])}）。重新測量並確認後才會取代。</p>` : ""}
-      ${arInfo.supported ? `<div class="card flat stack" id="m-ar" style="margin-top:14px">
+      ${mode === "photo" ? "" : arInfo.supported ? `<div class="card flat stack" id="m-ar" style="margin-top:14px">
           <div class="row between"><strong>AR 測量<span class="tiny muted">・此裝置支援，不需要參考物</span></strong></div>
           <p class="small muted" style="margin:0">用手機偵測地面後，點商品的兩端量長、寬，從地面往上量高。AR 為估算值，不提供誤差資訊。</p>
-          ${arError ? `<div class="notice bad small" id="m-ar-error"><strong>${esc(arError.message)}</strong><div class="tiny" style="margin-top:2px">可以改用下方的參考物拍照測量，或手動輸入。</div></div>` : ""}
-          <button class="btn" id="m-ar-start">${arError ? "重新 AR 測量" : "使用 AR 測量"}</button>
-          <p class="tiny muted center" style="margin:0">或使用下方的參考物拍照測量</p></div>`
+          ${arError ? `<div class="notice bad small" id="m-ar-error"><strong>${esc(arError.message)}</strong><div class="tiny" style="margin-top:2px">${mode === "ar" ? "可以重試，或改用對準物測量、手動填寫。" : "可以改用下方的參考物拍照測量，或手動輸入。"}</div></div>` : ""}
+          <button class="btn" id="m-ar-start">${arError ? "重新 AR 測量" : mode === "ar" ? "開始 AR 測量" : "使用 AR 測量"}</button>
+          ${mode === "ar" ? (arError ? '<button class="btn ghost" id="m-ar-to-photo">改用對準物測量</button>' : "")
+            : '<p class="tiny muted center" style="margin:0">或使用下方的參考物拍照測量</p>'}</div>`
         : `<p class="tiny muted" id="m-ar-na" style="margin:8px 0 0">此裝置無法使用 AR 測量（${esc(arInfo.reason)}），請使用參考物拍照測量。</p>`}
-      <div class="stack-lg" style="margin-top:14px">
+      ${mode === "ar" ? "" : `<div class="stack-lg" style="margin-top:14px">
         <div>
           <div class="label">1. 選擇參考物</div>
           <div class="method-pick ref-pick" role="radiogroup" aria-label="參考物">
@@ -184,9 +191,11 @@ export async function render(view, { id }) {
       <div style="margin-top:22px" class="stack">
         <button class="btn block lg" id="m-confirm" ${allDone() ? "" : "disabled"}>確認並帶回表單</button>
         ${allDone() ? "" : '<p class="tiny muted center" id="m-confirm-hint" style="margin:0">長、寬、高都量測完成後才能確認</p>'}
-      </div>`;
+      </div>`}`;
     $("#m-back").addEventListener("click", backToForm);
     $("#m-manual").addEventListener("click", (e) => { e.preventDefault(); backToForm(); });
+    [["#m-to-photo", "photo"], ["#m-ar-to-photo", "photo"], ["#m-to-ar", "ar"]].forEach(([sel, m]) =>
+      $(sel)?.addEventListener("click", (e) => { e.preventDefault(); switchMode(m); }));
     view.querySelectorAll("[data-ref]").forEach((b) => b.addEventListener("click", async () => {
       if (b.dataset.ref === S.reference) return;
       if (Object.values(S.photos).some(Boolean)) {
@@ -201,8 +210,20 @@ export async function render(view, { id }) {
     view.querySelectorAll("[data-shoot]").forEach((b) => b.addEventListener("click", () => camera(b.dataset.shoot)));
     view.querySelectorAll("[data-corners]").forEach((b) => b.addEventListener("click", () => corners(b.dataset.corners)));
     view.querySelectorAll("[data-points]").forEach((b) => b.addEventListener("click", () => points(b.dataset.points, 0)));
-    $("#m-confirm").addEventListener("click", (e) => run(e.currentTarget, submit));
+    $("#m-confirm")?.addEventListener("click", (e) => run(e.currentTarget, submit));
     $("#m-ar-start")?.addEventListener("click", (e) => run(e.currentTarget, startAR));
+  }
+
+  /** 在 AR 測量與對準物測量之間切換（同一頁內）。尚未有確認結果時一併更新記錄的方式，回到表單時選項才一致。 */
+  async function switchMode(m) {
+    mode = m; arError = null;
+    history.replaceState(null, "", `#/measure/${item.id}?mode=${m}`);
+    const target = m === "ar" ? "mobile_ar" : "mobile_photo";
+    if (["mobile_ar", "mobile_photo"].includes(item.dims.method) && item.dims.status !== "completed" && item.dims.method !== target) {
+      try { item = await put(`/api/seller/items/${item.id}/dimensions/method`, { method: target }); } catch { /* 不影響畫面 */ }
+    }
+    overview();
+    window.scrollTo(0, 0);
   }
 
   // ---------- 2. 相機 ----------
@@ -572,7 +593,7 @@ export async function render(view, { id }) {
   async function startAR() {
     arError = null;
     if ((await cameraPermission()) === "denied") {
-      arError = { code: "permission", message: "相機權限已被拒絕：請在瀏覽器的網站設定中允許相機後重試，或改用下方的參考物拍照、手動輸入。" };
+      arError = { code: "permission", message: "相機權限已被拒絕：請在瀏覽器的網站設定中允許相機後重試，或改用對準物（參考物）測量、手動輸入。" };
       await reportARFailure("permission", "camera permission denied");
       return overview();
     }

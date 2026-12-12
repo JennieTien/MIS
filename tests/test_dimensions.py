@@ -199,3 +199,16 @@ def test_database_rejects_inconsistent_measurement(client, H):
     with SessionLocal() as db:
         it = db.scalar(select(Item).where(Item.id == iid))
         assert it.measurement_status == "completed" and it.height_cm == 110
+
+
+def test_switch_between_ar_and_photo_before_completion(client, H):
+    """支援 AR 的裝置三選一：尚未完成時可在 AR 測量與對準物測量之間切換；已完成的結果不因切換而改變或清除。"""
+    h = H["seller"]
+    iid = _bare_listing(client, h)
+    put = lambda m: client.put(f"/api/seller/items/{iid}/dimensions/method", headers=h, json={"method": m}).json()["dims"]
+    assert put("mobile_photo")["method"] == "mobile_photo"
+    assert put("mobile_ar")["method"] == "mobile_ar"
+    assert put("mobile_photo")["method"] == "mobile_photo"
+    client.post(f"/api/seller/items/{iid}/ar-measurement", headers=h, json=AR)
+    d = put("mobile_photo")
+    assert (d["method"], d["status"], d["length"]) == ("mobile_ar", "completed", 61.2)
