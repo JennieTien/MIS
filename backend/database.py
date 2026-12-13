@@ -2,7 +2,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from sqlalchemy.pool import NullPool
 
-from .config import DATABASE_URL, DATA_DIR, SERVERLESS_DB
+from .config import DATABASE_URL, DATA_DIR, DB_NULLPOOL, ON_VERCEL
 
 
 class Base(DeclarativeBase):
@@ -23,10 +23,15 @@ def make_engine(url: str = DATABASE_URL):
         # prepare_threshold=None：不使用 prepared statements。Supabase 的交易模式連線池（port 6543）
         # 每個交易可能換一條實際連線，prepared statements 會出現「已存在／不存在」的錯誤。
         connect_args = {"prepare_threshold": None, "connect_timeout": 10}
-        if SERVERLESS_DB:
-            # Serverless（Vercel）：每次請求用完就關閉連線，由 Supabase 的連線池負責共用，
-            # 避免大量函式實例各自保留閒置連線而用光資料庫的連線數。
+        if DB_NULLPOOL:
             return create_engine(url, poolclass=NullPool, connect_args=connect_args)
+        if ON_VERCEL:
+            # Vercel 會重複使用同一個函式實例處理多個請求：每個實例保留少量連線重複使用。
+            # 每次都重新連線（TCP + TLS + 連線池驗證）實測每個請求多約 0.5 秒。
+            # 連線數很少（每個實例最多 2 條、忙碌時暫時 5 條），Supabase 的連線池可輕鬆承受；
+            # 實例閒置被凍結後連線可能已被切斷，pool_pre_ping 會先檢查並自動重連，pool_recycle 定期換新。
+            return create_engine(url, pool_size=2, max_overflow=3, pool_timeout=10, pool_recycle=300,
+                                 pool_pre_ping=True, connect_args=connect_args)
         return create_engine(url, pool_pre_ping=True, connect_args=connect_args)
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)

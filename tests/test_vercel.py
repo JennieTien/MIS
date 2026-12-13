@@ -78,3 +78,22 @@ def test_deploy_requirements_exclude_test_tools():
     deps = [l.split("#")[0].strip().lower() for l in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()]
     assert "pytest" not in deps and "quickjs" not in deps
     assert any(d.startswith("fastapi") for d in deps) and any(d.startswith("psycopg") for d in deps)
+
+
+def test_vercel_uses_small_reusable_db_pool(monkeypatch):
+    """Vercel 上每個實例保留少量連線重複使用（每次重新連線實測每個請求多約 0.5 秒）。"""
+    pytest.importorskip("psycopg")
+    from sqlalchemy.pool import NullPool, QueuePool
+
+    from backend import database
+    url = "postgresql://u:p@127.0.0.1:1/db"  # 只建立 engine，不會真的連線
+    monkeypatch.setattr(database, "DB_NULLPOOL", False)
+    monkeypatch.setattr(database, "ON_VERCEL", True)
+    eng = database.make_engine(url)
+    assert isinstance(eng.pool, QueuePool) and eng.pool.size() == 2 and eng.pool._max_overflow == 3
+    assert eng.pool._pre_ping and eng.pool._recycle == 300
+    monkeypatch.setattr(database, "DB_NULLPOOL", True)  # 明確要求不保留連線
+    assert isinstance(database.make_engine(url).pool, NullPool)
+    monkeypatch.setattr(database, "DB_NULLPOOL", False)
+    monkeypatch.setattr(database, "ON_VERCEL", False)  # 一般主機：預設連線池
+    assert isinstance(database.make_engine(url).pool, QueuePool)

@@ -12,9 +12,10 @@ FRONTEND_DIR = BASE_DIR / "frontend"
 
 # 資料庫：預設 SQLite；設定 DX_DATABASE_URL（或雲端平台提供的 DATABASE_URL）即可改用 PostgreSQL
 DATABASE_URL = os.environ.get("DX_DATABASE_URL") or os.environ.get("DATABASE_URL") or (f"sqlite:///{(DATA_DIR / 'dorm_exchange.db').as_posix()}")
-# Serverless 環境（Vercel 會自動設定 VERCEL=1）不保留資料庫連線池；也可用 DX_DB_NULLPOOL=1 強制開啟
+# Vercel 會自動設定 VERCEL=1：資料庫改用小型連線池（見 database.make_engine）
 ON_VERCEL = os.environ.get("VERCEL") == "1"
-SERVERLESS_DB = ON_VERCEL or os.environ.get("DX_DB_NULLPOOL") == "1"
+# DX_DB_NULLPOOL=1：完全不保留連線，每次請求用完就關閉（較慢，連線數最少）
+DB_NULLPOOL = os.environ.get("DX_DB_NULLPOOL") == "1"
 
 # 允許登入的信箱網域
 ALLOWED_EMAIL_DOMAIN = os.environ.get("DX_EMAIL_DOMAIN", "g.nccu.edu.tw")
