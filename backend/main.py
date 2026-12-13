@@ -5,9 +5,9 @@ from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
-from .config import AI_PROVIDER, DEV_MODE, FRONTEND_DIR, REMINDER_INTERVAL_MIN, UPLOAD_DIR
+from .config import AI_PROVIDER, DEV_MODE, FRONTEND_DIR, ON_VERCEL, REMINDER_INTERVAL_MIN, UPLOAD_DIR
 from .database import SessionLocal
-from .routers import admin, auth_routes, buyer, public, reviewer, seller, staff, warehouse
+from .routers import admin, auth_routes, buyer, cron, public, reviewer, seller, staff, warehouse
 from .seed import init_db
 from .storage import LocalStorage, get_storage
 from .services.reminders import run_reminders
@@ -33,7 +33,9 @@ async def _reminder_loop(interval_min: int) -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
-    task = asyncio.create_task(_reminder_loop(REMINDER_INTERVAL_MIN)) if REMINDER_INTERVAL_MIN > 0 else None
+    # Vercel 的函式不常駐，背景迴圈不會可靠地執行：改由 Vercel Cron 呼叫 /api/cron/reminders
+    run_loop = REMINDER_INTERVAL_MIN > 0 and not ON_VERCEL
+    task = asyncio.create_task(_reminder_loop(REMINDER_INTERVAL_MIN)) if run_loop else None
     yield
     if task:
         task.cancel()
@@ -44,7 +46,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="NCCU Dorm Market", lifespan=lifespan)
 
 for r in (auth_routes.router, public.router, seller.router, buyer.router, staff.router, warehouse.router, admin.router,
-          reviewer.router):
+          reviewer.router, cron.router):
     app.include_router(r)
 
 
