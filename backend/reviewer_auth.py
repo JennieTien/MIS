@@ -82,6 +82,12 @@ def _hash_token(raw: str) -> str:
 
 
 def _client_ip(request: Request) -> str:
+    if os.environ.get("VERCEL") == "1":
+        # Vercel 的代理會覆寫 x-real-ip／x-forwarded-for 為使用者的公開 IP（使用者無法偽造）；
+        # request.client 只是 Vercel 內部的位址，用它計算失敗次數會讓所有人共用同一個鎖定。
+        ip = request.headers.get("x-real-ip") or request.headers.get("x-forwarded-for", "").split(",")[0]
+        if ip.strip():
+            return ip.strip()[:64]
     return (request.client.host if request.client else "") or "unknown"
 
 

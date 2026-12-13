@@ -267,19 +267,36 @@ def _migrate_description_columns(db: Session) -> None:
 DEFAULT_CART_RENTAL = {"enabled": True, "max_dimension_threshold_cm": 80.0, "volume_threshold_cm3": 120000.0}
 
 
+INIT_LOCK_ID = 724_001  # PostgreSQL advisory lock：讓同時啟動的多個伺服器實例依序初始化資料庫
+
+
 def init_db(seed_demo: bool | None = None) -> None:
+    if seed_demo is None:
+        seed_demo = os.environ.get("DX_SEED_DEMO", "1") == "1"
+    if engine.dialect.name == "postgresql":
+        # Serverless（Vercel）冷啟動時可能有好幾個實例同時初始化：在同一個交易中先取得 advisory lock，
+        # 再建表、升級、寫入預設資料，避免重複建立分類或櫃位。交易結束時鎖自動釋放（交易模式連線池也安全）。
+        with engine.begin() as conn:
+            conn.execute(text("SELECT pg_advisory_xact_lock(:id)"), {"id": INIT_LOCK_ID})
+            Base.metadata.create_all(conn)
+            with Session(bind=conn) as db:
+                _init_data(db, seed_demo)
+                db.flush()
+        return
     Base.metadata.create_all(engine)
     if engine.dialect.name == "sqlite":
         _rebuild_sqlite_items()
-    if seed_demo is None:
-        seed_demo = os.environ.get("DX_SEED_DEMO", "1") == "1"
     with SessionLocal() as db:
-        migrate(db)
-        seed_base(db)
-        if seed_demo:
-            seed_demo_data(db)
-        backfill_warehouse(db)
+        _init_data(db, seed_demo)
         db.commit()
+
+
+def _init_data(db: Session, seed_demo: bool) -> None:
+    migrate(db)
+    seed_base(db)
+    if seed_demo:
+        seed_demo_data(db)
+    backfill_warehouse(db)
 
 
 def seed_base(db: Session) -> None:

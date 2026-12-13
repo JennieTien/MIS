@@ -1,0 +1,5 @@
+# 開發與測試用（部署時不需要）：pip install -r requirements-dev.txt
+-r requirements.txt
+pytest
+quickjs  # 測試前端畫質檢查程式（tests/test_camera_quality.py）
+httpx

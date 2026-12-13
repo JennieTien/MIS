@@ -103,6 +103,42 @@ export DX_REVIEWER_PASSWORD_HASH='pbkdf2_sha256$...'   # 保留單引號
 - 擋住 SMTP 連接埠（25、465、587），所以要用 Brevo 寄信
 - 要長期保存資料，請改用付費方案並掛載磁碟到 `/app/data`，或設定 `DX_DATABASE_URL` 改用外部 PostgreSQL（照片仍需磁碟）
 
+## 部署到 Vercel + Supabase（免費方案，資料會保留）
+
+Vercel 執行網站與 API（根目錄 `app.py` 轉接 `backend.main:app`，設定在 `vercel.json`），Supabase 提供 PostgreSQL 與照片儲存。
+Vercel 的函式不常駐、磁碟不保留，所以一定要設定 Supabase；缺少設定時，Vercel 的 Logs 會直接列出缺少哪些環境變數。
+
+**1. Supabase**
+1. New project，Region 選 **Southeast Asia (Singapore)**（要和 `vercel.json` 的 `"regions": ["sin1"]` 同一區，否則每次查詢都要跨洋，網站會很慢；選其他區時請一併修改 `regions`）。資料庫密碼建議只用英文與數字。
+2. Storage → New bucket：`item-photos` 勾選 **Public**；`measure-photos` **不要**勾 Public（測量照片可能拍到房間，只透過 API 給賣家本人與工作人員看）。File size limit 都設 50 MB。
+3. 記下：
+   - 資料庫網址：上方 **Connect** → **Transaction pooler**（port 6543），把 `[YOUR-PASSWORD]` 換成資料庫密碼
+   - Project URL：`https://<專案代碼>.supabase.co`
+   - 服務金鑰：Project Settings → API Keys → **Legacy API keys** 的 `service_role`（可繞過權限的機密金鑰，只放在 Vercel 的環境變數）
+
+**2. Vercel**
+1. 用 GitHub 登入 → Add New → Project → 匯入這個 repo（Framework 會偵測為 FastAPI，不需要改建置設定）。
+2. 部署前在 Environment Variables 加入：
+
+| 變數 | 值 |
+|---|---|
+| `DX_DATABASE_URL` | Supabase 的 Transaction pooler 網址 |
+| `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | Supabase 的 Project URL 與 `service_role` 金鑰 |
+| `DX_DEV_MODE` / `DX_SEED_DEMO` / `DX_COOKIE_SECURE` | `0` / `0` / `1` |
+| `DX_EMAIL_DOMAIN` / `DX_ADMIN_EMAILS` | `g.nccu.edu.tw` / 管理者的政大信箱 |
+| `DX_REVIEWER_USERNAME` / `DX_REVIEWER_PASSWORD_HASH` | `reviewer` / `python -m backend.reviewer_auth` 產生的雜湊（**不要加引號**） |
+| `BREVO_API_KEY` / `BREVO_SENDER` | 寄驗證信（也可以改設 `SMTP_*`：Vercel 不擋 587） |
+| `CRON_SECRET` | 隨機的長字串（例如 `python -c "import secrets;print(secrets.token_urlsafe(24))"`），Vercel Cron 呼叫提醒 API 時會帶上 |
+
+3. Deploy。之後 push 到 `main` 會自動重新部署，資料與照片都會保留。
+
+**說明與限制**
+- 到期提醒：`vercel.json` 的 Cron 每天 01:00 UTC（台灣 09:00）呼叫 `/api/cron/reminders`；免費方案一天只能一次，只在正式（Production）部署執行。管理員後台的「立即執行」照常可用。
+- 第一次啟動會自動建表；多個實例同時啟動時以 PostgreSQL advisory lock 依序執行，不會重複建立資料。
+- Vercel 單次請求上限約 4.5 MB：照片在瀏覽器先縮成最長邊 1600 px；影片由瀏覽器直接上傳到 Supabase。
+- Supabase 免費專案連續 7 天沒有使用會暫停，到 Supabase 後台按 Restore 即可恢復，資料不會遺失。
+- Vercel 免費方案限非商業用途；Supabase 免費額度為資料庫 500 MB、檔案 1 GB。
+
 ## 環境變數
 
 | 變數 | 預設 | 說明 |
@@ -169,6 +205,7 @@ Stored ─(品管未通過)→ Rejected → Donation；任何進行中狀態 →
 ## 測試
 
 ```bash
+pip install -r requirements-dev.txt   # 測試套件（部署時不需要）
 python -m pytest tests -q
 ```
 
