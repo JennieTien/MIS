@@ -109,7 +109,7 @@ Vercel 執行網站與 API（根目錄 `app.py` 轉接 `backend.main:app`，設�
 Vercel 的函式不常駐、磁碟不保留，所以一定要設定 Supabase；缺少設定時，Vercel 的 Logs 會直接列出缺少哪些環境變數。
 
 **1. Supabase**
-1. New project，Region 選 **Southeast Asia (Singapore)**（要和 `vercel.json` 的 `"regions": ["sin1"]` 同一區，否則每次查詢都要跨洋，網站會很慢；選其他區時請一併修改 `regions`）。資料庫密碼建議只用英文與數字。
+1. New project，Region 要和 `vercel.json` 的 `regions` 同一區，否則每次查詢都要跨區來回，網站會很慢。目前的 Supabase 專案在 **South Asia (Mumbai)**，所以 `vercel.json` 設成 `"regions": ["bom1"]`；新建專案若選 **Southeast Asia (Singapore)**（離台灣較近），請把 `regions` 改成 `["sin1"]`。對照：Mumbai = `bom1`、Singapore = `sin1`、Tokyo = `hnd1`。資料庫密碼建議只用英文與數字。
 2. Storage → New bucket：`item-photos` 勾選 **Public**；`measure-photos` **不要**勾 Public（測量照片可能拍到房間，只透過 API 給賣家本人與工作人員看）。File size limit 都設 50 MB。
 3. 記下：
    - 資料庫網址：上方 **Connect** → **Transaction pooler**（port 6543），把 `[YOUR-PASSWORD]` 換成資料庫密碼
