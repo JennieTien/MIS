@@ -25,9 +25,9 @@ CONDITION_LABEL = {5: "近全新", 4: "良好", 3: "使用痕跡明顯", 2: "瑕
 USAGE_FACTOR = {"lt1": 1.05, "1to2": 1.0, "gt2": 0.9}
 USAGE_LABEL = {"lt1": "一年內", "1to2": "1–2 年", "gt2": "2 年以上"}
 RANGE = 0.15
-# 有填原價時的折價（以原價為上限，所以外觀最高 1.0，不像平台基準價可以往上加）
-ORIGINAL_CONDITION_FACTOR = {5: 1.0, 4: 0.9, 3: 0.75, 2: 0.55, 1: 0.55}
-ORIGINAL_USAGE_FACTOR = {"lt1": 0.9, "1to2": 0.8, "gt2": 0.7}
+# 有填原價時的折價係數。建議價一律以原價為上限（5 星 1.1 × 一年內 0.8 = 0.88，不會超過原價）
+ORIGINAL_CONDITION_FACTOR = {5: 1.1, 4: 1.0, 3: 0.8, 2: 0.6, 1: 0.6}
+ORIGINAL_USAGE_FACTOR = {"lt1": 0.8, "1to2": 0.65, "gt2": 0.35}
 
 
 def _round10(v: float) -> int:
