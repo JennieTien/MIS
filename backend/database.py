@@ -1,7 +1,8 @@
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.pool import NullPool
 
-from .config import DATABASE_URL, DATA_DIR, MEASURE_DIR, UPLOAD_DIR
+from .config import DATABASE_URL, DATA_DIR, MEASURE_DIR, SERVERLESS_DB, UPLOAD_DIR
 
 
 class Base(DeclarativeBase):
@@ -21,7 +22,14 @@ def make_engine(url: str = DATABASE_URL):
     if not url.startswith("sqlite"):
         # PostgreSQL：預訂時以 SELECT ... FOR UPDATE 鎖定買家與商品列（見 services/reservations.py），
         # 再搭配條件式 UPDATE 與部分唯一索引，避免重複預訂。
-        return create_engine(url, pool_pre_ping=True)
+        # prepare_threshold=None：不使用 prepared statements。Supabase 的交易模式連線池（port 6543）
+        # 每個交易可能換一條實際連線，prepared statements 會出現「已存在／不存在」的錯誤。
+        connect_args = {"prepare_threshold": None, "connect_timeout": 10}
+        if SERVERLESS_DB:
+            # Serverless（Vercel）：每次請求用完就關閉連線，由 Supabase 的連線池負責共用，
+            # 避免大量函式實例各自保留閒置連線而用光資料庫的連線數。
+            return create_engine(url, poolclass=NullPool, connect_args=connect_args)
+        return create_engine(url, pool_pre_ping=True, connect_args=connect_args)
 
     eng = create_engine(url, connect_args={"check_same_thread": False, "timeout": 15})
 

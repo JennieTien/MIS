@@ -116,7 +116,8 @@ export DX_REVIEWER_PASSWORD_HASH='pbkdf2_sha256$...'   # 保留單引號
 | `DX_SEED_DEMO` | `1` | 是否建立示範帳號與示範商品 |
 | `DX_DATA_DIR` | `./data` | 資料庫與上傳檔案的位置 |
 | `DX_REMINDER_INTERVAL_MIN` | `60` | 自動提醒的檢查間隔（分鐘）；`0` 表示只由 Admin 手動執行 |
-| `DX_DATABASE_URL`（或 `DATABASE_URL`） | SQLite | 例：`postgresql://user:pass@host:5432/dbname`，設定後改用 PostgreSQL |
+| `DX_DATABASE_URL`（或 `DATABASE_URL`） | SQLite | 例：`postgresql://user:pass@host:5432/dbname`，設定後改用 PostgreSQL。Supabase 請用 Connect → Transaction pooler（port 6543）的網址；密碼有特殊字元時要先做網址編碼 |
+| `DX_DB_NULLPOOL` | `0` | `1`：不保留資料庫連線池，每次請求用完就關閉（Vercel 上會自動開啟） |
 | `DX_REVIEWER_USERNAME` | `reviewer` | 商品審核員共用帳號 |
 | `DX_REVIEWER_PASSWORD_HASH` | — | 審核密碼的雜湊（`python -m backend.reviewer_auth` 產生）；未設定時審核登入停用 |
 | `DX_COOKIE_SECURE` | `0` | `1`：審核 Session Cookie 只透過 HTTPS 傳送（正式環境請設定） |
