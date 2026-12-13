@@ -1,7 +1,7 @@
 import json
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, contains_eager, joinedload, selectinload
 
 from .auth import has_role
 from .models import AIAnalysis, Inspection, Item, OpenDaySlot, Reservation, ResStatus, StorageSlot, User
@@ -50,8 +50,42 @@ def _stock(db: Session, item: Item) -> str:
     return "none"
 
 
-def item_out(db: Session, item: Item, viewer: User | None = None, detail: bool = False) -> dict:
-    full = can_see_full_location(db, item, viewer)
+def items_out(db: Session, items: list[Item], viewer: User | None = None) -> list[dict]:
+    """清單版 item_out：一次決定所有商品能否看完整儲位，避免每件商品各查一次資料庫。
+    呼叫端應先用 list_load_options() 預先載入照片、分類與儲位。"""
+    if not items:
+        return []
+    public_full = bool(get_setting(db, "show_full_location", False))
+    reserved_ids: set[int] = set()
+    if viewer and not public_full and not has_role(viewer, "staff"):
+        reserved_ids = set(db.scalars(select(Reservation.item_id).where(
+            Reservation.item_id.in_([i.id for i in items]), Reservation.buyer_id == viewer.id,
+            Reservation.status.in_(ResStatus.OPEN))))
+
+    def full(item: Item) -> bool:
+        if public_full or item.id in reserved_ids:
+            return True
+        return bool(viewer and (viewer.id == item.seller_id or has_role(viewer, "staff")))
+
+    ai_analyses = None
+    if viewer and has_role(viewer, "staff"):
+        ai_analyses = latest_ai_analyses(db, [i.id for i in items if i.status in AI_REFERENCE_STATUSES])
+    return [item_out(db, i, viewer, full=full(i), ai_analyses=ai_analyses) for i in items]
+
+
+def list_load_options(category_joined: bool = False) -> list:
+    """清單頁一次載入商品的照片、分類與儲位（原本每件商品要多查 2 到 3 次）。"""
+    return [contains_eager(Item.category) if category_joined else joinedload(Item.category),
+            joinedload(Item.storage_slot), selectinload(Item.photos)]
+
+
+AI_REFERENCE_STATUSES = ("listed", "stored")
+
+
+def item_out(db: Session, item: Item, viewer: User | None = None, detail: bool = False,
+             full: bool | None = None, ai_analyses: dict | None = None) -> dict:
+    if full is None:
+        full = can_see_full_location(db, item, viewer)
     stock = _stock(db, item)
     photos = [{"id": p.id, "url": photo_url(p.path), "kind": p.kind} for p in item.photos]
     d = {
@@ -70,8 +104,8 @@ def item_out(db: Session, item: Item, viewer: User | None = None, detail: bool =
         "stock_state": stock, "stock_label": STOCK_LABELS.get(stock, ""),
         "created_at": dt(item.created_at), "listed_at": dt(item.listed_at), "stored_at": dt(item.stored_at),
     }
-    if viewer and has_role(viewer, "staff") and item.status in ("listed", "stored"):
-        d["ai_reference"] = ai_reference(db, item)
+    if viewer and has_role(viewer, "staff") and item.status in AI_REFERENCE_STATUSES:
+        d["ai_reference"] = ai_reference(db, item, ai_analyses)
     if detail:
         d.update({
             "brand": item.brand, "model_number": item.model_number,
@@ -95,12 +129,25 @@ def item_out(db: Session, item: Item, viewer: User | None = None, detail: bool =
     return d
 
 
-def ai_reference(db: Session, item: Item) -> dict:
+_AI_KINDS = ("vision", "ar", "photo_measure")
+
+
+def latest_ai_analyses(db: Session, item_ids: list[int]) -> dict[tuple[int, str], AIAnalysis]:
+    """多件商品各類 AI 分析的最新一筆，一次查出：{(item_id, kind): AIAnalysis}。"""
+    if not item_ids:
+        return {}
+    latest = (select(func.max(AIAnalysis.id)).where(AIAnalysis.item_id.in_(item_ids), AIAnalysis.kind.in_(_AI_KINDS))
+              .group_by(AIAnalysis.item_id, AIAnalysis.kind))
+    return {(a.item_id, a.kind): a for a in db.scalars(select(AIAnalysis).where(AIAnalysis.id.in_(latest)))}
+
+
+def ai_reference(db: Session, item: Item, analyses: dict[tuple[int, str], AIAnalysis] | None = None) -> dict:
     """給工作人員品管時參考：賣家最後一次 AI 分析與 AR 原始量測值（皆非最終結果）。"""
+    if analyses is None:
+        analyses = latest_ai_analyses(db, [item.id])
     out = {"vision": None, "ar": None, "photo": None}
-    for kind in ("vision", "ar", "photo_measure"):
-        a = db.scalar(select(AIAnalysis).where(AIAnalysis.item_id == item.id, AIAnalysis.kind == kind)
-                      .order_by(AIAnalysis.id.desc()))
+    for kind in _AI_KINDS:
+        a = analyses.get((item.id, kind))
         if not a:
             continue
         data = json.loads(a.result_json)

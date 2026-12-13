@@ -1,14 +1,14 @@
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, literal, or_, select, union_all
 from sqlalchemy.orm import Session
 
 from ..auth import get_current_user, get_current_user_optional, has_role
 from ..database import get_db
 from ..models import (Category, Item, ItemStatus as S, Notification, OpenDaySlot, Reservation, ResStatus, User,
                       WarehouseInventory)
-from ..serializers import dt, item_out, openday_slot_out, reservation_out
+from ..serializers import dt, item_out, items_out, list_load_options, openday_slot_out, reservation_out
 from ..services import timeslots, payments
 from ..settings_store import all_settings
 
@@ -18,8 +18,12 @@ router = APIRouter(prefix="/api", tags=["public"])
 @router.get("/overview")
 def overview(db: Session = Depends(get_db)):
     s = all_settings(db)
-    counts = dict(db.execute(select(Item.status, func.count()).group_by(Item.status)).all())
-    stocked = _in_stock_count(db)
+    # 商品各狀態件數與實際在庫件數合併成一次查詢（Vercel 上每次查詢都要等一趟資料庫來回）
+    stock_q = (select(literal(_IN_STOCK_KEY).label("k"), func.count().label("n")).select_from(WarehouseInventory)
+               .where(WarehouseInventory.status == "in_stock"))
+    status_q = select(Item.status.label("k"), func.count().label("n")).group_by(Item.status)
+    counts = dict(db.execute(union_all(stock_q, status_q)).all())
+    stocked = counts.pop(_IN_STOCK_KEY, 0)
     slots = db.scalars(select(OpenDaySlot).order_by(OpenDaySlot.date, OpenDaySlot.start_time)).all()
     return {
         "move_out_date": s["move_out_date"], "semester_start_date": s["semester_start_date"],
@@ -33,6 +37,9 @@ def overview(db: Session = Depends(get_db)):
                       "awaiting_checkin": counts.get(S.LISTED, 0),
                       "completed": counts.get(S.SOLD, 0) + counts.get(S.PICKED_UP, 0)},
     }
+
+
+_IN_STOCK_KEY = "__in_stock__"
 
 
 def _in_stock_count(db: Session) -> int:
@@ -78,8 +85,9 @@ def list_items(q: Optional[str] = None, category: Optional[str] = None, section:
         if val is not None:
             stmt = stmt.where(col <= val)
     order = {"new": func.coalesce(Item.listed_at, Item.stored_at, Item.created_at).desc(), "price_asc": Item.price.asc(), "price_desc": Item.price.desc()}.get(sort, Item.id.desc())
-    items = db.scalars(stmt.order_by(order, Item.id.desc()).limit(200)).all()
-    return [item_out(db, i, viewer) for i in items]
+    items = db.scalars(stmt.options(*list_load_options(category_joined=True))
+                       .order_by(order, Item.id.desc()).limit(200)).unique().all()
+    return items_out(db, items, viewer)
 
 
 @router.get("/items/{item_id}")

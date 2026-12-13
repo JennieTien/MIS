@@ -1,4 +1,5 @@
 """系統設定（退宿日、開學日、預訂上限…）一律存放在資料庫，由 Admin Dashboard 修改。"""
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .models import SystemSetting
@@ -21,17 +22,19 @@ SETTING_SPECS = {
 
 def get_setting(db: Session, key: str, default=None):
     row = db.get(SystemSetting, key)
-    if row is None:
-        return default
+    return default if row is None else _parse(key, row.value, default)
+
+
+def _parse(key: str, value: str, default=None):
     kind = SETTING_SPECS.get(key, ("str",))[0]
     if kind == "int":
         try:
-            return int(row.value)
+            return int(value)
         except ValueError:
             return default
     if kind == "bool":
-        return row.value.lower() in ("1", "true", "yes")
-    return row.value
+        return value.lower() in ("1", "true", "yes")
+    return value
 
 
 def set_setting(db: Session, key: str, value) -> None:
@@ -50,7 +53,9 @@ def set_setting(db: Session, key: str, value) -> None:
 
 
 def all_settings(db: Session) -> dict:
-    return {k: get_setting(db, k) for k in SETTING_SPECS}
+    # 一次查出全部設定：在 Vercel 上每次查詢都要等一趟資料庫來回，逐筆查會明顯變慢
+    rows = {r.key: r.value for r in db.scalars(select(SystemSetting).where(SystemSetting.key.in_(list(SETTING_SPECS))))}
+    return {k: _parse(k, rows[k]) if k in rows else None for k in SETTING_SPECS}
 
 
 def reservation_limit(db: Session) -> int:
