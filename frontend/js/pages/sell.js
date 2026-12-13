@@ -5,6 +5,25 @@ import { MEASURE_METHOD, confirmDialog, dims, dimsList, esc, fmtDateTime, icon, 
 import { parseDim } from "../measure_math.js";
 
 const STEP_NAMES = ["商品照片", "尺寸測量", "商品問答", "描述・送出審核"];
+const PHOTO_MAX_SIDE = 1600;  // 與測量照片相同
+
+/** 上傳前把照片縮到最長邊 1600 px 的 JPEG（依照片的拍攝方向轉正）：
+ *  手機原圖常有 5–8 MB，縮小後上傳快、省儲存空間，也在雲端主機的單次請求上限內。
+ *  瀏覽器無法解碼（例如部分 HEIC）或縮小後反而更大時，沿用原檔，由伺服器檢查格式。 */
+async function shrinkPhoto(file) {
+  let bmp;
+  try { bmp = await createImageBitmap(file, { imageOrientation: "from-image" }); }
+  catch { return file; }
+  const scale = Math.min(1, PHOTO_MAX_SIDE / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * scale);
+  c.height = Math.round(bmp.height * scale);
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close?.();
+  const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.85));
+  if (!blob || (scale === 1 && blob.size >= file.size)) return file;
+  return new File([blob], file.name.replace(/\.[^.]+$/, "") + ".jpg", { type: "image/jpeg" });
+}
 
 export async function render(view, { id, query }) {
   view.className = "view narrow";
@@ -120,12 +139,26 @@ export async function render(view, { id, query }) {
     }));
     const upload = async (files, kind) => {
       for (const f of files) {
-        const fd = new FormData();
-        fd.append("file", f);
-        fd.append("kind", kind);
-        try { item = await api(`/api/seller/items/${item.id}/photos`, { method: "POST", form: fd }); }
-        catch (e) { toast(`${f.name}：${e.message}`, true); }
+        try {
+          if (kind === "video" && await uploadVideoDirect(f)) continue;
+          const fd = new FormData();
+          fd.append("file", kind === "photo" ? await shrinkPhoto(f) : f);
+          fd.append("kind", kind);
+          item = await api(`/api/seller/items/${item.id}/photos`, { method: "POST", form: fd });
+        } catch (e) { toast(`${f.name}：${e.message}`, true); }
       }
+    };
+    // 影片：伺服器使用雲端儲存（Supabase）時，瀏覽器直接上傳到儲存空間，不經過網站伺服器
+    // （Vercel 單次請求約 4.5 MB 上限）；本機儲存時回傳 false，改用一般上傳。
+    const uploadVideoDirect = async (f) => {
+      const info = await post(`/api/seller/items/${item.id}/videos/upload-url`, { content_type: f.type, size: f.size });
+      if (!info.direct) return false;
+      let res;
+      try { res = await fetch(info.upload_url, { method: "PUT", headers: { "Content-Type": f.type }, body: f }); }
+      catch { throw new Error("影片上傳失敗，請檢查網路後再試"); }
+      if (!res.ok) throw new Error(`影片上傳失敗（${res.status}）`);
+      item = await post(`/api/seller/items/${item.id}/videos/complete`, { name: info.name });
+      return true;
     };
     // 相簿／檔案（可多選）與直接拍照共用：超過剩餘張數只上傳前幾張並說明
     const onPhotos = async (e) => {

@@ -12,7 +12,7 @@ import base64
 import io
 import logging
 from pathlib import Path
-from typing import List, Literal, Optional, Protocol
+from typing import List, Literal, Optional, Protocol, Union
 
 from PIL import Image, ImageFilter, ImageStat
 from pydantic import BaseModel, Field
@@ -60,15 +60,32 @@ class VisionResult(BaseModel):
     function_claim: Literal["not_assessed"] = "not_assessed"  # 永遠不從照片判定功能
 
 
+class NamedImage(bytes):
+    """從儲存服務讀回來的照片內容，保留檔名（照片檢查結果會顯示檔名）。"""
+
+    def __new__(cls, data: bytes, name: str):
+        obj = super().__new__(cls, data)
+        obj.name = name
+        return obj
+
+
+ImageSource = Union[Path, NamedImage]
+
+
 class VisionProvider(Protocol):
     name: str
 
-    def analyze(self, images: list[Path], context: dict) -> VisionResult: ...
+    def analyze(self, images: list[ImageSource], context: dict) -> VisionResult: ...
 
 
-def photo_quality(path: Path) -> PhotoCheck:
+def _open(src: ImageSource):
+    """照片可以是檔案路徑，或從儲存服務（例如 Supabase Storage）讀回來的位元組。"""
+    return Image.open(io.BytesIO(src) if isinstance(src, (bytes, bytearray)) else src)
+
+
+def photo_quality(path: ImageSource) -> PhotoCheck:
     """真實計算的照片品質檢查（非 AI）。"""
-    with Image.open(path) as im:
+    with _open(path) as im:
         w, h = im.size
         gray = im.convert("L")
         gray.thumbnail((800, 800))
@@ -102,7 +119,7 @@ class DemoVisionProvider:
     """Demo：不呼叫任何 AI 模型。只做照片品質檢查，不產生任何商品辨識、瑕疵或新舊程度判斷。"""
     name = "demo-photo-check"
 
-    def analyze(self, images: list[Path], context: dict) -> VisionResult:
+    def analyze(self, images: list[ImageSource], context: dict) -> VisionResult:
         checks = [photo_quality(p) for p in images]
         return VisionResult(
             provider=self.name, is_demo=True, photo_checks=checks, retake_suggestions=basic_retake_suggestions(checks),
@@ -150,7 +167,7 @@ CLAUDE_SYSTEM = """你是政大宿舍二手物平台的商品辨識與外觀品�
 class ClaudeVisionProvider:
     name = "claude-opus-5-5"
 
-    def analyze(self, images: list[Path], context: dict) -> VisionResult:
+    def analyze(self, images: list[ImageSource], context: dict) -> VisionResult:
         import anthropic  # 只有啟用時才需要安裝
 
         checks = [photo_quality(p) for p in images]
@@ -197,8 +214,8 @@ def claude_result(provider: str, out: _ClaudeVisionOutput, checks: list[PhotoChe
     )
 
 
-def _jpeg_b64(path: Path) -> str:
-    with Image.open(path) as im:
+def _jpeg_b64(path: ImageSource) -> str:
+    with _open(path) as im:
         im = im.convert("RGB")
         im.thumbnail((1568, 1568))
         buf = io.BytesIO()

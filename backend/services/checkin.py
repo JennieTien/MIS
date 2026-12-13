@@ -32,6 +32,7 @@ from .. import state_machine as sm
 from ..models import (CheckinToken, GateAccessLog, Item, ItemStatus as S, Notification, Reservation, ResStatus, StorageSlot, User,
                       WarehouseCheckinRecord, WarehouseInventory, utcnow)
 from . import gate
+from ..storage import get_storage
 
 PREFIX = "DX1:checkin:"
 
@@ -261,7 +262,7 @@ def record_out(db: Session, rec: WarehouseCheckinRecord, with_item: bool = True)
          if rec.storage_slot else None}
     if with_item:
         it = rec.item
-        cover = next((f"/uploads/{p.path}" for p in it.photos if p.kind == "photo"), None)
+        cover = next((get_storage().public_url(p.path) for p in it.photos if p.kind == "photo"), None)
         d["item"] = {"id": it.id, "title": it.title, "status": it.status,
                      "status_label": sm.STATUS_LABELS.get(it.status, it.status), "cover": cover,
                      "seller": it.seller.name or it.seller.email.split("@")[0],

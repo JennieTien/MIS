@@ -21,7 +21,8 @@ def slot_out(s: StorageSlot | None, full: bool = True) -> dict | None:
 
 
 def photo_url(path: str) -> str:
-    return f"/uploads/{path}"
+    from .storage import get_storage
+    return get_storage().public_url(path)
 
 
 def can_see_full_location(db: Session, item: Item, viewer: User | None) -> bool:

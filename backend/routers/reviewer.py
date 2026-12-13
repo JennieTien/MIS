@@ -19,7 +19,7 @@ from ..database import get_db
 from ..models import (AIAnalysis, Item, ItemStatus as S, ProductReview, ReviewConversation, ReviewerNotification,
                       ReviewHistory, ReviewMessage, utcnow)
 from ..reviewer_auth import Reviewer, require_reviewer
-from ..serializers import dt, item_out
+from ..serializers import dt, item_out, photo_url
 from ..services import checkin
 from ..services import review as svc
 
@@ -216,7 +216,7 @@ def conversations(rv: Reviewer = Depends(require_reviewer), db: Session = Depend
         it = c.item
         out.append({"item_id": it.id, "title": it.title, "status": it.status,
                     "status_label": sm.STATUS_LABELS.get(it.status, it.status),
-                    "cover": next((f"/uploads/{p.path}" for p in it.photos if p.kind == "photo"), None),
+                    "cover": next((photo_url(p.path) for p in it.photos if p.kind == "photo"), None),
                     "seller": it.seller.name or it.seller.email.split("@")[0],
                     "last_message": svc.message_out(last), "unread": svc.unread_count(db, "reviewer", item_id=it.id)})
     return out

@@ -117,6 +117,8 @@ export DX_REVIEWER_PASSWORD_HASH='pbkdf2_sha256$...'   # 保留單引號
 | `DX_DATA_DIR` | `./data` | 資料庫與上傳檔案的位置 |
 | `DX_REMINDER_INTERVAL_MIN` | `60` | 自動提醒的檢查間隔（分鐘）；`0` 表示只由 Admin 手動執行 |
 | `DX_DATABASE_URL`（或 `DATABASE_URL`） | SQLite | 例：`postgresql://user:pass@host:5432/dbname`，設定後改用 PostgreSQL。Supabase 請用 Connect → Transaction pooler（port 6543）的網址；密碼有特殊字元時要先做網址編碼 |
+| `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | — | 兩個都設定後，照片改存 Supabase Storage（Vercel 必須設定）；未設定時存在 `DX_DATA_DIR` 底下。服務金鑰只放在伺服器環境變數，不要放進前端或 Git |
+| `DX_STORAGE_PHOTO_BUCKET` / `DX_STORAGE_MEASURE_BUCKET` | `item-photos` / `measure-photos` | Supabase 的 bucket 名稱：商品照片與影片（**Public**）、測量照片（**Private**） |
 | `DX_DB_NULLPOOL` | `0` | `1`：不保留資料庫連線池，每次請求用完就關閉（Vercel 上會自動開啟） |
 | `DX_REVIEWER_USERNAME` | `reviewer` | 商品審核員共用帳號 |
 | `DX_REVIEWER_PASSWORD_HASH` | — | 審核密碼的雜湊（`python -m backend.reviewer_auth` 產生）；未設定時審核登入停用 |

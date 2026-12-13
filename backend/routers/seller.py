@@ -6,14 +6,14 @@ from datetime import datetime
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import state_machine as sm
 from ..auth import get_current_user, has_role, require_role
-from ..config import IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, MEASURE_DIR, TAIPEI, UPLOAD_DIR, VIDEO_TYPES
+from ..config import IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, TAIPEI, VIDEO_TYPES
 from ..database import get_db
 from ..models import AIAnalysis, Category, Inspection, Item, ItemPhoto, ItemStatus as S, User, WarehouseInventory, utcnow
 from ..serializers import dt, inspection_out, item_out
@@ -21,8 +21,9 @@ from ..services import checkin
 from ..services import review as review_svc
 from ..services.ai_copywriter import get_copywriter, get_marketing_copywriter
 from ..services import photo_measure, pricing
-from ..services.ai_vision import get_vision_provider
+from ..services.ai_vision import NamedImage, get_vision_provider
 from ..settings_store import get_setting
+from ..storage import MEASURE, PHOTOS, StorageError, get_storage
 
 log = logging.getLogger("dorm_exchange.seller")
 router = APIRouter(prefix="/api/seller", tags=["seller"])
@@ -148,6 +149,21 @@ def update_item(item_id: int, body: ItemUpdate, user: User = Depends(seller_only
     return item_out(db, item, user, detail=True)
 
 
+MEDIA_LIMIT = {"photo": 8, "video": 2}
+
+
+def _check_media_count(item: Item, kind: str) -> None:
+    if sum(1 for p in item.photos if p.kind == kind) >= MEDIA_LIMIT[kind]:
+        raise HTTPException(400, "已達上傳數量上限")
+
+
+def _store(area: str, name: str, data: bytes, content_type: str) -> None:
+    try:
+        get_storage().put(area, name, data, content_type)
+    except StorageError as e:
+        raise HTTPException(503, f"{e}，請稍後再試") from e
+
+
 @router.post("/items/{item_id}/photos")
 async def upload_photo(item_id: int, file: UploadFile = File(...), kind: str = Form("photo"),
                        user: User = Depends(seller_only), db: Session = Depends(get_db)):
@@ -160,19 +176,17 @@ async def upload_photo(item_id: int, file: UploadFile = File(...), kind: str = F
     data = await file.read(limit + 1)
     if len(data) > limit:
         raise HTTPException(400, f"檔案太大（上限 {limit // 1024 // 1024} MB）")
-    count = sum(1 for p in item.photos if p.kind == kind)
-    if count >= (8 if kind == "photo" else 2):
-        raise HTTPException(400, "已達上傳數量上限")
-    name = f"{uuid.uuid4().hex}{types[file.content_type]}"
-    (UPLOAD_DIR / name).write_bytes(data)
+    _check_media_count(item, kind)
     if kind == "photo":
         try:
             from PIL import Image
-            with Image.open(UPLOAD_DIR / name) as im:
+            import io
+            with Image.open(io.BytesIO(data)) as im:
                 im.verify()
         except Exception:
-            (UPLOAD_DIR / name).unlink(missing_ok=True)
             raise HTTPException(400, "無法讀取此圖片")
+    name = f"{uuid.uuid4().hex}{types[file.content_type]}"
+    _store(PHOTOS, name, data, file.content_type)
     db.add(ItemPhoto(item_id=item.id, path=name, kind=kind))
     item.description_confirmed = False
     db.commit()
@@ -187,8 +201,68 @@ def delete_photo(item_id: int, photo_id: int, user: User = Depends(seller_only),
     p = db.get(ItemPhoto, photo_id)
     if not p or p.item_id != item.id:
         raise HTTPException(404, "找不到照片")
-    (UPLOAD_DIR / p.path).unlink(missing_ok=True)
+    get_storage().delete(PHOTOS, p.path)
     db.delete(p)
+    db.commit()
+    db.refresh(item)
+    return item_out(db, item, user, detail=True)
+
+
+class VideoUploadBody(BaseModel):
+    content_type: str = Field(max_length=50)
+    size: int = Field(ge=1)
+
+
+class VideoCompleteBody(BaseModel):
+    name: str = Field(max_length=80)
+
+
+@router.post("/items/{item_id}/videos/upload-url")
+def video_upload_url(item_id: int, body: VideoUploadBody, user: User = Depends(seller_only), db: Session = Depends(get_db)):
+    """影片太大，無法經過 Vercel 的函式（單次請求約 4.5 MB）：改由瀏覽器直接上傳到 Supabase Storage。
+    本機磁碟模式回傳 direct=false，前端改用一般的 POST /photos 上傳。"""
+    item = own_item(db, item_id, user)
+    require_draft(item)
+    storage = get_storage()
+    if not storage.direct_upload:
+        return {"direct": False}
+    if body.content_type not in VIDEO_TYPES:
+        raise HTTPException(400, "檔案格式不支援（影片：MP4/WebM/MOV）")
+    if body.size > MAX_VIDEO_BYTES:
+        raise HTTPException(400, f"檔案太大（上限 {MAX_VIDEO_BYTES // 1024 // 1024} MB）")
+    _check_media_count(item, "video")
+    # 檔名綁定商品編號：登記時只接受屬於這件商品的檔名
+    name = f"{item.id}-v-{uuid.uuid4().hex}{VIDEO_TYPES[body.content_type]}"
+    try:
+        url = storage.create_upload_url(PHOTOS, name)
+    except StorageError as e:
+        raise HTTPException(503, f"{e}，請稍後再試") from e
+    return {"direct": True, "name": name, "upload_url": url}
+
+
+@router.post("/items/{item_id}/videos/complete")
+def video_complete(item_id: int, body: VideoCompleteBody, user: User = Depends(seller_only), db: Session = Depends(get_db)):
+    """瀏覽器直接上傳完成後，確認檔案確實存在、大小在上限內，才登記到商品。"""
+    item = own_item(db, item_id, user)
+    require_draft(item)
+    storage = get_storage()
+    exts = "|".join(re.escape(e.lstrip(".")) for e in VIDEO_TYPES.values())
+    if not storage.direct_upload or not re.fullmatch(rf"{item.id}-v-[0-9a-f]{{32}}\.({exts})", body.name):
+        raise HTTPException(400, "上傳資料不正確，請重新上傳")
+    if any(p.path == body.name for p in item.photos):
+        return item_out(db, item, user, detail=True)  # 重複送出：已登記過
+    _check_media_count(item, "video")
+    try:
+        size = storage.size(PHOTOS, body.name)
+    except StorageError as e:
+        raise HTTPException(503, f"{e}，請稍後再試") from e
+    if size is None:
+        raise HTTPException(400, "找不到上傳的影片，請重新上傳")
+    if size > MAX_VIDEO_BYTES:
+        storage.delete(PHOTOS, body.name)
+        raise HTTPException(400, f"檔案太大（上限 {MAX_VIDEO_BYTES // 1024 // 1024} MB）")
+    db.add(ItemPhoto(item_id=item.id, path=body.name, kind="video"))
+    item.description_confirmed = False
     db.commit()
     db.refresh(item)
     return item_out(db, item, user, detail=True)
@@ -198,9 +272,15 @@ def delete_photo(item_id: int, photo_id: int, user: User = Depends(seller_only),
 def ai_analyze(item_id: int, user: User = Depends(seller_only), db: Session = Depends(get_db)):
     item = own_item(db, item_id, user)
     require_draft(item)
-    images = [UPLOAD_DIR / p.path for p in item.photos if p.kind == "photo"]
-    if not images:
+    names = [p.path for p in item.photos if p.kind == "photo"]
+    if not names:
         raise HTTPException(400, "請先上傳至少一張商品照片")
+    try:
+        images = [NamedImage(b, n) for n, b in ((n, get_storage().get(PHOTOS, n)) for n in names) if b is not None]
+    except StorageError as e:
+        raise HTTPException(503, f"{e}，請稍後再試") from e
+    if not images:
+        raise HTTPException(400, "找不到商品照片，請重新上傳")
     provider = get_vision_provider()
     try:
         result = provider.analyze(images, {"title": item.title})
@@ -507,11 +587,10 @@ async def save_photo_measurement(item_id: int, payload: str = Form(...), files: 
         results[key] = {**r, "photo": side.photo, "points": side.points}
 
     _require_method(item, "mobile_photo")
-    MEASURE_DIR.mkdir(parents=True, exist_ok=True)
     names = []
     for raw, ext in blobs:
         name = f"{uuid.uuid4().hex}{ext}"
-        (MEASURE_DIR / name).write_bytes(raw)
+        _store(MEASURE, name, raw, {".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}[ext])
         names.append(name)
     db.add(AIAnalysis(item_id=item.id, kind="photo_measure", provider="reference-homography", is_demo=False,
                       result_json=json.dumps({
@@ -541,9 +620,16 @@ def measure_photo(item_id: int, name: str, user: User = Depends(get_current_user
         raise HTTPException(404, "找不到照片")
     owned = db.scalars(select(AIAnalysis.result_json).where(AIAnalysis.item_id == item.id,
                                                              AIAnalysis.kind == "photo_measure")).all()
-    if not any(name in r for r in owned) or not (MEASURE_DIR / name).is_file():
+    if not any(name in r for r in owned):
         raise HTTPException(404, "找不到照片")
-    return FileResponse(MEASURE_DIR / name, headers={"Cache-Control": "private, max-age=3600"})
+    try:
+        data = get_storage().get(MEASURE, name)
+    except StorageError as e:
+        raise HTTPException(503, f"{e}，請稍後再試") from e
+    if data is None:
+        raise HTTPException(404, "找不到照片")
+    media = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}[name.rsplit(".", 1)[1]]
+    return Response(data, media_type=media, headers={"Cache-Control": "private, max-age=3600"})
 
 
 class SubmitBody(BaseModel):

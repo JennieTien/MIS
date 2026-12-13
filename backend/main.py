@@ -9,6 +9,7 @@ from .config import AI_PROVIDER, DEV_MODE, FRONTEND_DIR, REMINDER_INTERVAL_MIN, 
 from .database import SessionLocal
 from .routers import admin, auth_routes, buyer, public, reviewer, seller, staff, warehouse
 from .seed import init_db
+from .storage import LocalStorage, get_storage
 from .services.reminders import run_reminders
 
 log = logging.getLogger("nccu_dorm_market")
@@ -63,6 +64,7 @@ def health():
     return {"ok": True, "dev_mode": DEV_MODE, "ai_provider": AI_PROVIDER}
 
 
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
+if isinstance(get_storage(), LocalStorage):  # 存在 Supabase Storage 時，照片網址直接指向 Supabase
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
 app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")

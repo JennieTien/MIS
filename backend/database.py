@@ -2,7 +2,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from sqlalchemy.pool import NullPool
 
-from .config import DATABASE_URL, DATA_DIR, MEASURE_DIR, SERVERLESS_DB, UPLOAD_DIR
+from .config import DATABASE_URL, DATA_DIR, SERVERLESS_DB
 
 
 class Base(DeclarativeBase):
@@ -10,10 +10,8 @@ class Base(DeclarativeBase):
 
 
 def make_engine(url: str = DATABASE_URL):
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    MEASURE_DIR.mkdir(parents=True, exist_ok=True)
-
+    # 上傳檔案的資料夾由 storage.LocalStorage 在需要時建立；這裡只為 SQLite 建立資料夾，
+    # 使用 PostgreSQL + Supabase Storage（Vercel）時完全不寫入磁碟。
     if url.startswith("postgres://"):  # Render / Heroku 風格的網址
         url = "postgresql+psycopg://" + url[len("postgres://"):]
     elif url.startswith("postgresql://"):
@@ -31,6 +29,7 @@ def make_engine(url: str = DATABASE_URL):
             return create_engine(url, poolclass=NullPool, connect_args=connect_args)
         return create_engine(url, pool_pre_ping=True, connect_args=connect_args)
 
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
     eng = create_engine(url, connect_args={"check_same_thread": False, "timeout": 15})
 
     @event.listens_for(eng, "connect")
