@@ -97,3 +97,15 @@ def test_vercel_uses_small_reusable_db_pool(monkeypatch):
     monkeypatch.setattr(database, "DB_NULLPOOL", False)
     monkeypatch.setattr(database, "ON_VERCEL", False)  # 一般主機：預設連線池
     assert isinstance(database.make_engine(url).pool, QueuePool)
+
+
+def test_api_responses_report_server_timing(client):
+    """API 回應附上 Server-Timing：查詢次數、新連線數、總時間（只有數字）。"""
+    import re
+    r = client.get("/api/categories")
+    st = r.headers["server-timing"]
+    m = re.fullmatch(r'db;desc="(\d+) queries";dur=[\d.]+, connect;desc="(\d+) new";dur=[\d.]+, total;dur=[\d.]+', st)
+    assert m and int(m.group(1)) >= 1, st
+    h = client.get("/api/health").headers["server-timing"]
+    assert h.startswith('db;desc="0 queries"')
+    assert "server-timing" not in client.get("/").headers  # 前端頁面不加

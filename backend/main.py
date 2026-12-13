@@ -10,6 +10,7 @@ from .database import SessionLocal, engine
 from .routers import admin, auth_routes, buyer, cron, public, reviewer, seller, staff, warehouse
 from .seed import init_db
 from .storage import LocalStorage, get_storage
+from . import timing
 from .services.reminders import run_reminders
 
 log = logging.getLogger("nccu_dorm_market")
@@ -61,6 +62,20 @@ app = FastAPI(title="NCCU Dorm Market", lifespan=lifespan)
 for r in (auth_routes.router, public.router, seller.router, buyer.router, staff.router, warehouse.router, admin.router,
           reviewer.router, cron.router):
     app.include_router(r)
+
+
+timing.install(engine)
+
+
+@app.middleware("http")
+async def server_timing(request, call_next):
+    """API 回應附上 Server-Timing（資料庫查詢次數與時間），用來找出慢的 API。"""
+    if not request.url.path.startswith("/api/"):
+        return await call_next(request)
+    stats = timing.start()
+    response = await call_next(request)
+    response.headers["Server-Timing"] = timing.header(stats)
+    return response
 
 
 @app.middleware("http")
