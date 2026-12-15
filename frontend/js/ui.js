@@ -264,7 +264,7 @@ export function payBadge(payment) {
 }
 
 // 大型商品推車租借提醒：判斷由後端依 Admin 最新設定即時計算（cr = item.cart_reminder）。
-// 只顯示管理員設定的租借資訊；沒有設定地點時顯示「尚未設定」，不補任何內容。
+// 只顯示管理員設定的租借資訊；沒有設定地點時顯示預設訊息（向宿舍服務台登記借用）。
 export function cartReminderHTML(cr) {
   if (!cr?.show) return "";
   const r = cr.rental;
@@ -274,6 +274,6 @@ export function cartReminderHTML(cr) {
       <div class="tiny">大型商品・推車租借提醒</div></div></div>
     ${r ? `<p class="small">此商品尺寸較大，建議使用推車協助搬運。你可以前往以下地點租借推車。</p>
       <dl class="kv cart-reminder-info">${row("租借地點", r.rental_location_name)}${row("詳細位置", r.rental_location_address)}${row("租借方式", r.rental_method)}${row("開放時間", r.opening_hours)}${row("注意事項", r.rental_notes)}</dl>`
-      : `<p class="small">此商品尺寸較大，建議事先準備搬運工具。推車租借資訊尚未設定。</p>`}
+      : `<p class="small">此商品尺寸較大，建議事先準備搬運工具。推車可向宿舍服務台登記借用。</p>`}
   </section>`;
 }

@@ -263,7 +263,7 @@ def _migrate_description_columns(db: Session) -> None:
 
 
 # 大型商品門檻的初始值（只在資料表還沒有設定時寫入一次，之後由 Admin 修改）。
-# 租借地點、方式、時間一律留空：管理員未設定前，前台只會顯示「尚未設定」。
+# 租借地點、方式、時間一律留空：管理員未設定前，前台只會顯示預設訊息（向宿舍服務台登記借用）。
 DEFAULT_CART_RENTAL = {"enabled": True, "max_dimension_threshold_cm": 80.0, "volume_threshold_cm3": 120000.0}
 
 

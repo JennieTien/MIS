@@ -31,7 +31,7 @@ def settings_out(s: CartRentalSettings | None) -> dict:
 
 
 def rental_info(s: CartRentalSettings) -> dict | None:
-    """管理員設定的租借資訊；沒有設定地點名稱時回傳 None（前台顯示「尚未設定」，不補任何內容）。"""
+    """管理員設定的租借資訊；沒有設定地點名稱時回傳 None（前台顯示預設訊息：向宿舍服務台登記借用）。"""
     if not (s.rental_location_name or "").strip():
         return None
     return {f: (getattr(s, f) or "").strip() for f in RENTAL_FIELDS}

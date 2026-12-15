@@ -142,7 +142,7 @@ const PANELS = {
       </div>
       <div class="field"><label for="c-method">租借方式</label><textarea class="textarea" id="c-method" maxlength="1000" style="min-height:70px">${esc(v.rental_method)}</textarea></div>
       <div class="field"><label for="c-notes">租借注意事項（選填）</label><textarea class="textarea" id="c-notes" maxlength="1000" style="min-height:70px">${esc(v.rental_notes)}</textarea></div>
-      <p class="tiny muted" style="margin:0">未填「推車租借地點名稱」時，買家只會看到「推車租借資訊尚未設定」，不會顯示其他租借資訊。缺少長寬高的商品不會被判定為大型或小型。
+      <p class="tiny muted" style="margin:0">未填「推車租借地點名稱」時，買家只會看到「推車可向宿舍服務台登記借用」，不會顯示其他租借資訊。缺少長寬高的商品不會被判定為大型或小型。
         ${v.updated_at ? `最後更新：${fmtDateTime(v.updated_at)}` : ""}</p>
       <button class="btn" id="c-save">儲存設定</button></div>
     <div class="card stack" style="margin-top:14px"><div class="card-title">依目前設定的判斷結果（公開中的商品）</div>

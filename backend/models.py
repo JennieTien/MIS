@@ -94,7 +94,7 @@ class SystemSetting(Base):
 
 class CartRentalSettings(Base):
     """大型商品推車租借提醒設定（只有一筆，id = 1），由 Admin Dashboard 修改。
-    門檻留空＝不使用該條件；租借地點留空＝前台只顯示「尚未設定」，不顯示虛構資訊。"""
+    門檻留空＝不使用該條件；租借地點留空＝前台只顯示預設訊息（向宿舍服務台登記借用）。"""
     __tablename__ = "cart_rental_settings"
     id: Mapped[int] = mapped_column(primary_key=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
