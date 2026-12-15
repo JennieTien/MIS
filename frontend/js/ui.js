@@ -173,14 +173,17 @@ export function daysLeft(iso) {
   return Math.round((day(d) - day(new Date())) / 864e5);
 }
 export function datesStrip(ov) {
-  const openDay = ov.open_day?.slots?.[0]?.date;
+  // Open Day 可能有多天（例如 9/4、9/5）：全部列出，倒數以最近一個尚未過去的日期計算
+  const openDays = [...new Set((ov.open_day?.slots || []).map((s) => s.date))].sort();
+  const openDay = openDays.find((d) => daysLeft(d) >= 0) || openDays[openDays.length - 1];
+  const md = (iso) => { const [, m, d] = iso.slice(0, 10).split("-"); return `${+m}/${+d}`; };
   const cells = [["退宿 Move-out", ov.move_out_date], ["上架截止", ov.listing_deadline],
-    ["開學入宿 Move-in", ov.semester_start_date], ["Open Day", openDay]];
-  return `<div class="dates-strip" role="list" aria-label="重要日期">${cells.map(([k, iso]) => {
+    ["開學入宿 Move-in", ov.semester_start_date], ["Open Day", openDay, openDays.map(md).join(" ")]];
+  return `<div class="dates-strip" role="list" aria-label="重要日期">${cells.map(([k, iso, label]) => {
     const n = daysLeft(iso);
     const left = n === null ? "未設定" : n > 0 ? `${n} Days Left・剩 ${n} 天` : n === 0 ? "就是今天" : "已過";
     return `<div role="listitem" class="${n !== null && n >= 0 && n <= 7 ? "soon" : ""}${n !== null && n < 0 ? " past" : ""}">
-      <span class="k">${k}</span><strong>${iso ? fmtDate(iso.slice(0, 10), false).slice(5) : "—"}</strong><span class="d">${left}</span></div>`;
+      <span class="k">${k}</span><strong>${label || (iso ? fmtDate(iso.slice(0, 10), false).slice(5) : "—")}</strong><span class="d">${left}</span></div>`;
   }).join("")}</div>`;
 }
 
